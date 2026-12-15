@@ -1,0 +1,23 @@
+run	host	n	t1_T	t1_S	t2_T	t2_S	description
+early	gpu1	4	+0.0811	-0.0405	+3.0218	+1.0006	Fit CAT after one uniform length pass. Fit lengths again before ML-NNI.
+raw	gpu1	4	+0.1216	+0.2230	+2.6216	+0.9206	Fit CAT directly on ME lengths. Fit ML lengths once before ML-NNI.
+mid	gpu1	4	+0.3041	-0.1014	+2.9418	+0.8805	Early, with a rate refresh after round two and a reset of the likelihood reference.
+late	wsl	4	+0.1216	-0.1824	+3.0618	+0.9005	Early, with a rate refresh before the last unpruned pass.
+alpha	wsl	4	+0.0811	+0.0811	+3.0018	+0.9005	Early, using a Gamma(1.5, rate 1.5) MAP prior.
+post	gpu1	4	+0.0811	-0.0405	+2.9618	+0.9406	Early, quantized posterior mean with Gamma(2, rate 2) mass on the log-rate grid.
+dist	wsl	4	+0.5068	+0.1216	+2.1413	+0.9206	Early with stationary-mean-normalized LG distances at one expected substitution.
+pseudo	wsl	4	+0.4054	+0.1014	+3.0418	+0.9206	Early with a single local ME quartet/triplet pseudocount.
+shrink	wsl	4	+0.3041	+0.1824	+2.7016	+0.9005	Early with an NJ pseudocount at the initial out-profile self-distance.
+bio	gpu1	4	+0.4662	+0.0608	+2.8017	+1.2207	Early with BIONJ weights during joining only. Keep balanced parallel SPR.
+cuts	gpu1	4	+0.1622	-0.0405	+3.0418	+0.8805	Early with alternating penalties in NNI and SPR planning.
+weighted	gpu1	4	+0.1014	+0.1824	+2.7817	+1.3608	Early with one additional ME-SPR pass, weighting sites by 1/(1+CAT rate).
+fresh	wsl	2	+0.0811	-0.0405			Early, refreshing ML profiles before the last round without topology proposals.
+tie	wsl	2	-0.2635	-0.4054			Early, suppressing local NNI gains below the existing ML threshold.
+gap	wsl	4	+1.1960	-0.3243	+3.5821	-0.2401	Early with one parsimony step per informative gap opening.
+sym	wsl	2	+1.1960	-0.2838			Early with half a step per informative gap boundary.
+symtie	wsl	2	+0.5473	+0.3446			Early with bounded symmetric boundary scores.
+escape	gpu1	14	+0.2635	+0.2770	+2.3014	+1.0907	Early with targeted two-edge reattachments.
+rawescape	wsl	2	+0.4662	+0.4662			Direct CAT on ME lengths with two-edge reattachments.
+symescape	wsl	2	+1.5204	-0.1824			Early with full symmetric gap scores and two-edge reattachments.
+symtieescape	wsl	14	+0.6892	+0.3784	+2.6116	+1.0756	Early with bounded symmetric gap scores and two-edge reattachments.
+distsymtieescape	wsl	8	+0.8311	+0.5473	+2.5615	+0.9206	Same combination with model-derived initial distances.
