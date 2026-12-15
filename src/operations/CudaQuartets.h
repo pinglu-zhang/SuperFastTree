@@ -1,0 +1,37 @@
+#pragma once
+
+#include "CudaLikelihood.h"
+#include <cstdint>
+#include <memory>
+
+namespace veryfasttree {
+
+struct CudaQuartet {
+    // Nonnegative IDs index CudaTree. An ID of -(slot + 1) identifies
+    // a reusable up-profile outside the downward tree.
+    int node[4];
+    double length[5], loglk[3];
+    int choice;
+    bool star;
+};
+
+class CudaSupport;
+
+class CudaQuartets {
+    struct Storage;
+    std::unique_ptr<Storage> buffers;
+public:
+    CudaQuartets(CudaTree tree, int rates, const double *rate, const int64_t *ratecat,
+                 int accuracy, int capacity, int upCapacity);
+    ~CudaQuartets();
+    CudaQuartet *jobs();
+    // Write the posterior of node[2], node[3] into node[0].
+    void prepareUp(int count);
+    // Two iterations on node[0..2]. Rebuild node[3] from the two children
+    // if node[3] is an internal tree node, or leave it unchanged if negative.
+    void optimizeLengths(int count);
+    void optimizeNNI(int count);
+    const int *testSplits(int count, CudaSupport &support);
+};
+
+}

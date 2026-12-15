@@ -45,6 +45,9 @@ using namespace veryfasttree;
 VeryFastTree::VeryFastTree(const Options &options) : options(options) {}
 
 void VeryFastTree::settings(std::ostream &log) {
+    #if USE_CUDA
+    if (options.extension == "AUTO" && cudaAvailable()) options.extension = "CUDA";
+    #endif
     if (options.extension == "AUTO") {
         #if defined(__AVX512F__)
         options.extension = "AVX512";
@@ -282,7 +285,7 @@ void VeryFastTree::run(std::istream &in, std::ostream &out, std::ostream &log) {
             #endif
             #if USE_CUDA
     else if (options.extension == "CUDA") {
-        configCuda(options);
+        if (!cudaAvailable()) throw std::runtime_error("No CUDA compatible device found");
         if (options.doublePrecision) {
             VeyFastTreeImpl<double, CudaOperations>(options, in, out, log).run();
         } else {

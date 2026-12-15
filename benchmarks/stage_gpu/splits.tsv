@@ -1,0 +1,3 @@
+dataset	leaves	old_splits	new_splits	shared_splits	unweighted_rf	lost_true	gained_true	max_changed_smaller_side	shared_with_changed_support
+lp_5k_std_r1	5000	4975	4975	4970	10	0	0	16	26
+rvmt_5k_L2_r1	5000	4997	4997	4997	0	0	0	0	0

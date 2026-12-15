@@ -1,5 +1,6 @@
 
 #include "TransitionMatrix.h"
+#include "operations/DeterministicMath.h"
 
 #define AbsTransitionMatrix(...) \
 template<typename Precision, int Aligment> \
@@ -228,7 +229,7 @@ createTransitionMatrix(const Options &options, const double matrix[MAXCODES][MAX
        V * exp(L*t) * V**-1 */
     alignas(64) double expvalues[MAXCODES];
     for (int i = 0; i < nCodes; i++) {
-        expvalues[i] = std::exp(Constants::approxMLnearT * this->eigenval[i]);
+        expvalues[i] = deterministic_exp(Constants::approxMLnearT * this->eigenval[i]);
     }
     // Native builds can vectorize this loop even for the scalar backend.
     // Align the stack storage and the start of every temporary matrix row.

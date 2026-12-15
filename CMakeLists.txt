@@ -76,18 +76,21 @@ set(SOURCE_FILES
         )
 
 if (USE_CUDA)
-    message("WARNING!! CUDA is only a experimental feature")
+    set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --fmad=false -Xcompiler=-ffp-contract=off")
     set(CMAKE_CUDA_ARCHITECTURES ${CUDA_ARCH})
     set(USE_CUDA 1)
     enable_language(CUDA)
-    find_package(CUDAToolkit)
+    find_package(CUDAToolkit REQUIRED)
     set(SOURCE_FILES
             ${SOURCE_FILES}
             src/operations/CudaOperations.h
             src/operations/CudaOperations.cu
+            src/operations/CudaSupport.cu
+            src/operations/CudaLikelihood.cu
+            src/operations/CudaMinimum.cu
             )
 
-    set(LIBRARIES ${LIBRARIES} CUDA::cublas)
+    set(LIBRARIES ${LIBRARIES} CUDA::cudart)
 else ()
     set(USE_CUDA 0)
 endif ()
@@ -135,3 +138,29 @@ add_executable(${PROJECT_NAME} ${SOURCE_FILES})
 target_link_libraries(${PROJECT_NAME} OpenMP::OpenMP_CXX ${LIBRARIES})
 
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
+enable_testing()
+add_executable(profile_reductions tests/profile_reductions.cpp)
+target_link_libraries(profile_reductions PRIVATE OpenMP::OpenMP_CXX ${LIBRARIES})
+add_test(NAME profile_reductions COMMAND profile_reductions)
+add_executable(deterministic_math tests/deterministic_math.cpp)
+add_test(NAME deterministic_math COMMAND deterministic_math)
+find_package(Python3 COMPONENTS Interpreter)
+if (Python3_Interpreter_FOUND AND USE_AVX512)
+    add_test(NAME determinism COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/determinism.py
+             $<TARGET_FILE:superFastTree> 1 4 8 16 32)
+endif ()
+if (USE_CUDA)
+    add_executable(cuda_parity tests/cuda_parity.cu)
+    target_link_libraries(cuda_parity PRIVATE ${LIBRARIES})
+    if (USE_NATIVE)
+        target_compile_options(cuda_parity PRIVATE -Xcompiler=-march=native)
+    endif ()
+    add_executable(cuda_likelihood tests/cuda_likelihood.cu src/operations/CudaLikelihood.cu)
+    add_executable(cuda_minimum tests/cuda_minimum.cu src/operations/CudaMinimum.cu)
+    add_executable(cuda_quartets tests/cuda_quartets.cpp src/operations/CudaSupport.cu)
+    foreach (unit cuda_likelihood cuda_minimum cuda_quartets cuda_parity)
+        target_link_libraries(${unit} PRIVATE CUDA::cudart)
+        add_test(NAME ${unit} COMMAND ${unit})
+        set_tests_properties(${unit} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach ()
+endif ()

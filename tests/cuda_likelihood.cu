@@ -1,0 +1,111 @@
+#include "../src/operations/CudaLikelihood.h"
+#include "../src/operations/DeterministicMath.h"
+#include <cuda_runtime.h>
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <random>
+
+using namespace veryfasttree;
+
+namespace {
+constexpr int n = 8, sites = 389, cats = 20;
+constexpr double minimum = 2.5e-9;
+
+void compare(double cpu, double gpu, int node, int pos, int component) {
+    if (math_detail::bits(cpu) == math_detail::bits(gpu)) return;
+    std::cerr << "Mismatch at node " << node << ", position " << pos << ", component " << component
+              << ", CPU 0x" << std::hex << math_detail::bits(cpu) << ", GPU 0x" << math_detail::bits(gpu) << '\n';
+    std::exit(1);
+}
+}
+
+int main() {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    // The third child has a deeper subtree than the second. Node numbering,
+    // postorder and dependency order are all different.
+    const std::vector<CudaBranch> branches = {
+        {12, 0, 1, -1, 0, 0.5, 0.75, 1.25, 0},
+        {11, 12, 2, -1, 1, 5e-9, 5e-9, -0.01, 0},
+        {9, 3, 4, -1, 2, 0.3, 0.1, 0.4, 0},
+        {8, 5, 6, -1, 3, 0.02, 0.23, 0.25, 0},
+        {10, 8, 7, -1, 4, 0.01, 0.49, 0.5, 0},
+        {13, 11, 9, 10, 5, 0.1, 0.2, 0.1 + 0.2, 0.03}
+    };
+    std::mt19937_64 rng(123);
+    std::uniform_real_distribution<double> unit(0, 1);
+    CudaModel model = {};
+    double rates[cats];
+    for (int j = 0; j < 20; ++j) {
+        rates[j] = 0.05 + 0.8 * j;
+        model.statinv[j] = 1.0 + unit(rng);
+        model.eigen[j] = -unit(rng);
+        for (int k = 0; k < 20; ++k) {
+            model.freq[j][k] = unit(rng) * 0.1;
+            model.inverse[j][k] = unit(rng) * 0.05;
+        }
+        model.freq[20][j] = 0.5;
+    }
+    char letters[n][sites];
+    std::vector<const char *> codes;
+    for (auto &leaf : letters) {
+        for (int i = 0; i < sites; ++i) leaf[i] = i == 0 || rng() % 3 == 0 ? 127 : rng() % 20;
+        codes.push_back(leaf);
+    }
+    CudaLikelihood engine(n, sites, cats, minimum, model, codes);
+    std::vector<double> output(cats * sites);
+    engine.sweep(branches, rates, cats, output.data());
+    int64_t category[sites];
+    for (auto &index : category) index = rng() % cats;
+    if (!engine.recompute(branches, rates, cats, category)) return 1;
+    engine.transfer(n, n - 2, false);
+
+    for (int r = 0; r < cats; ++r) {
+        for (int pos = 0; pos < sites; ++pos) {
+            const double *profile[n * 2];
+            double vectors[n][20];
+            for (int leaf = 0; leaf < n; ++leaf) {
+                const int c = letters[leaf][pos];
+                profile[leaf] = c == 127 ? nullptr : model.freq[c];
+            }
+            double product = 1, loglk = 0;
+            for (const auto &b : branches) {
+                auto exponents = [&](double length, double *e) {
+                    const double x = std::max(minimum, length * rates[r]);
+                    for (int j = 0; j < 20; ++j) e[j] = deterministic_exp(x * model.eigen[j]);
+                };
+                auto pair = [&](int a, int b, double length) {
+                    if (!profile[a] && !profile[b]) return 1.0;
+                    double e[20];
+                    exponents(length, e);
+                    return dot20(e, profile[a] ? profile[a] : model.freq[20],
+                                 profile[b] ? profile[b] : model.freq[20]);
+                };
+                const double *a = profile[b.a], *c = profile[b.b];
+                if (a || c) {
+                    double ea[20], eb[20];
+                    exponents(b.lenA, ea);
+                    exponents(b.lenB, eb);
+                    double *out = vectors[b.node - n];
+                    posterior20(model, a ? a : model.freq[20], c ? c : model.freq[20], ea, eb, out);
+                    profile[b.node] = out;
+                } else profile[b.node] = nullptr;
+                if (category[pos] == r) {
+                    const double *gpu = engine.stage() + ((b.node - n) * sites + pos) * 20;
+                    if (profile[b.node]) {
+                        for (int j = 0; j < 20; ++j) compare(profile[b.node][j], gpu[j], b.node, pos, j);
+                    } else if (gpu[0] == gpu[0]) return 1;
+                }
+                product *= pair(b.a, b.b, b.lenPair);
+                while (product < Constants::LkUnderflow) {
+                    product *= Constants::LkUnderflowInv;
+                    loglk -= Constants::LogLkUnderflow;
+                }
+                if (b.third >= 0) product *= pair(b.node, b.third, b.lenThird);
+            }
+            compare(loglk + deterministic_log(product), output[r * sites + pos], -1, pos, r);
+        }
+    }
+    std::cout << "Identical postorder site log likelihoods and CAT profiles across " << cats << " rates\n";
+}

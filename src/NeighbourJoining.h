@@ -7,6 +7,12 @@
 #include "HashTable.h"
 #include "Alignment.h"
 #include <atomic>
+#include <chrono>
+#if USE_CUDA
+#include "operations/CudaJoining.h"
+#include "operations/CudaMinimum.h"
+#include "operations/CudaLikelihood.h"
+#endif
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -29,6 +35,21 @@ namespace veryfasttree {
                          DistanceMatrix<Precision, op_t::ALIGNMENT> &distanceMatrix,
                          TransitionMatrix<Precision, op_t::ALIGNMENT> &transmat,
                          std::unique_ptr<DiskMemory> &seq_disk, std::unique_ptr<DiskMemory> &cons_disk);
+
+        void reportTimings() {
+            auto report = [&](const char *name, double seconds) {
+                log << "SFT timing " << name << " " << std::to_string(seconds) << '\n';
+            };
+            report("top_hits", timing.top_hits);
+            report("nj", timing.nj - timing.top_hits);
+            report("me_nni", timing.me_nni);
+            report("me_spr", timing.me_spr);
+            report("ml_len", timing.ml_len);
+            report("ml_nni", timing.ml_nni);
+            report("site_lk", timing.site_lk);
+            report("support", timing.support);
+            report("gamma", timing.gamma);
+        }
 
         Debug statistics() const {
             Debug total;
@@ -315,6 +336,35 @@ namespace veryfasttree {
         };
 
 
+        struct PhaseTimer {
+            using Clock = std::chrono::steady_clock;
+            Clock::time_point start = Clock::now();
+            double &seconds;
+            explicit PhaseTimer(double &t) : seconds(t) {}
+            ~PhaseTimer() { seconds += std::chrono::duration<double>(Clock::now() - start).count(); }
+        };
+        struct {
+            double top_hits, nj, me_nni, me_spr, ml_len, ml_nni, site_lk, support, gamma;
+        } timing{};
+#if USE_CUDA
+        std::unique_ptr<CudaJoining> gpu;
+        std::unique_ptr<CudaLikelihood> likelihood;
+        CudaDistanceMatrix cudaDistanceMatrix() const;
+        void transferMinimum(CudaMinimum &engine, bool upload);
+        CudaModel cudaModel() const;
+        CudaLikelihood &cudaLikelihood();
+        CudaTree cudaTree();
+        std::vector<CudaBranch> cudaBranches();
+        bool cudaSweep(const std::vector<numeric_t, typename op_t::Allocator> &categories,
+                       std::vector<double> &site_loglk);
+        void cudaDownloadProfiles();
+        bool cudaRecomputeML();
+        bool cudaWaves(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal, bool ml,
+                       std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta);
+        void finishCudaHit(Besthit &hit, const CudaDistance &distance, int64_t active);
+        void batchCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly);
+        void refreshDistances(int64_t node, int64_t active, std::vector<Besthit> &all);
+#endif
         Operations<Precision> operations;
         std::ostream &log;
         Options &options;
@@ -413,6 +463,7 @@ namespace veryfasttree {
            make no changes.
         */
         void setOutDistance(int64_t iNode, int64_t nActive);
+        void finishOutDistance(int64_t iNode, int64_t nActive, const Besthit &dist);
 
         /* Always sets join->criterion; may update NJ->outDistance and NJ->nOutDistActive,
            assumes join's weight and distance are already set,
@@ -523,10 +574,8 @@ namespace veryfasttree {
         */
         double profileDistPiece(int64_t code1, int64_t code2, numeric_t f1[], numeric_t f2[], numeric_t codeDist2[]);
 
-        /* Returns SH-like support given resampling spec. (in col) and site likelihods
-           for the three quartets
-        */
-        double SHSupport(const std::vector<int64_t> &col, double loglk[3], std::vector<double> &site_likelihoods);
+        // Each row of the multiplicity table contains one count per replicate.
+        double SHSupport(const double *bootCounts, const double loglk[3], double *site_likelihoods);
 
         /* ProfileDist and SeqDist only set the dist and weight fields
            If using an outprofile, use the second argument of ProfileDist
@@ -847,7 +896,7 @@ namespace veryfasttree {
          *  updateBranchLengths         level-1     treePartitioning(0)
          *  treeLength                  level-1     parallelTraverse
          *  testSplitsMinEvo            level-1     treePartitioning(0)
-         *  testSplitsML                level-1     treePartitioning(0)
+         *  testSplitsML                level-1     bounded top-down batches
         */
         std::vector<int64_t> treePartitioning(int penalty);
 
@@ -861,6 +910,9 @@ namespace veryfasttree {
         void printVisualTree(int node, bool isFirst = false, const std::string &prefix = "");
 
 
+        void applyNNI(int64_t node, const int64_t ids[4], NNI choice, bool useML, numeric_t newlength[5],
+                      const double criteria[3], std::vector<NNIStats> &stats, int64_t &nNNIThisRound,
+                      double &dMaxDelta);
         inline void traverseNNI(int64_t &iDone, int64_t iRound, int64_t nRounds, int64_t &nNNIThisRound, bool useML,
                                 std::vector<NNIStats> &stats, double &dMaxDelta, int64_t node,
                                 std::unique_ptr<Profile> upProfiles[], std::vector<ibool> &traversal,
@@ -875,9 +927,9 @@ namespace veryfasttree {
 
         inline double traverseTreeLogLk(int64_t node, double *site_likelihood);
 
-        inline void traverseTestSplitsML(int64_t &iDone, int64_t &iDoneT, int64_t node, SplitCount &splitcount,
-                                         const std::vector<int64_t> &col, std::unique_ptr<Profile> upProfiles[],
-                                         std::vector<ibool> &traversal);
+        void testSplitML(int64_t node, SplitCount &splitcount, std::unique_ptr<Profile> upProfiles[],
+                         double loglk[3], double *site_likelihoods);
+        void recordSplitML(SplitCount &splitcount, const double loglk[3], Profile *profiles4[4]);
 
         inline void traverseOptimizeAllBranchLengths(int64_t &iDone, int64_t &iDoneT, int64_t node,
                                                      std::unique_ptr<Profile> upProfiles[],
@@ -900,10 +952,6 @@ namespace veryfasttree {
         template<typename Function, typename Data>
         double onedimenmin(double xmin, double xguess, double xmax, Function f, Data &data, double ftol, double atol,
                            double &fx, double &f2x);
-
-        template<typename Function, typename Data>
-        double brent(double ax, double bx, double cx, Function f, Data &data, double ftol, double atol,
-                     double &foptx, double &f2optx, double fax, double fbx, double fcx);
 
         /************************Sort comparators************************/
 

@@ -465,6 +465,7 @@ AbsFastTreeImpl(void)::run() {
             }
 
 
+            if (options.verbose > 0) nj.reportTimings();
             nj.printNJ(output, aln.names, unique, /*support*/options.nBootstrap > 0);
             log << "TreeCompleted" << std::endl;
         }/* end build tree */

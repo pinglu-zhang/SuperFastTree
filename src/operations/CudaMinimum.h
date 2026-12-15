@@ -1,0 +1,21 @@
+#pragma once
+
+#include "CudaJoining.h"
+#include "CudaQuartets.h"
+
+namespace veryfasttree {
+class CudaMinimum {
+    struct Storage;
+    std::unique_ptr<Storage> storage;
+public:
+    CudaMinimum(int leaves, int sites, const CudaDistanceMatrix &matrix,
+                const std::vector<const char *> &codes, int capacity);
+    ~CudaMinimum();
+    int chunk() const;
+    CudaSite *stage();
+    void transfer(int first, int count, bool upload);
+    CudaQuartet *jobs();
+    void prepareUp(int count);
+    const CudaDistance *distances(int count);
+};
+}

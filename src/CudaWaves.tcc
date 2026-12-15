@@ -1,0 +1,274 @@
+AbsNeighbourJoining(veryfasttree::CudaDistanceMatrix)::cudaDistanceMatrix() const {
+    CudaDistanceMatrix matrix;
+    for (int i = 0; i < 20; ++i) {
+        matrix.eigen[i] = distanceMatrix.eigenval[i];
+        matrix.total[i] = distanceMatrix.eigentot[i];
+        std::copy_n(distanceMatrix.distances[i], 20, matrix.distance[i]);
+        std::copy_n(distanceMatrix.codeFreq[i], 20, matrix.freq[i]);
+    }
+    return matrix;
+}
+
+AbsNeighbourJoining(void)::transferMinimum(CudaMinimum &engine, bool upload) {
+    auto *staging = engine.stage();
+    for (int first = nSeqs; first < maxnode; first += engine.chunk()) {
+        int count = std::min<int64_t>(engine.chunk(), maxnode - first);
+        if (!upload) engine.transfer(first, count, false);
+        #pragma omp parallel for schedule(static)
+        for (int j = 0; j < count; ++j) {
+            if (first + j == root) continue;
+            auto &p = profiles[first + j];
+            auto *sites = staging + j * nPos;
+            int64_t packed = 0;
+            if (upload) {
+                for (int64_t i = 0; i < nPos; ++i) {
+                    sites[i].code = p.codes[i];
+                    sites[i].weight = p.weights[i];
+                    const auto *v = getFreq(p, i, packed);
+                    if (v) std::copy_n(v, 20, sites[i].freq);
+                }
+            } else {
+                p.nVectors = 0;
+                for (int64_t i = 0; i < nPos; ++i) {
+                    p.codes[i] = sites[i].code;
+                    p.weights[i] = sites[i].weight;
+                    p.nVectors += sites[i].code == NOCODE && sites[i].weight > 0;
+                }
+                size_t needed = p.nVectors * nCodeSize;
+                if (p.vectorsSize != needed) p.setVectorSize(needed, 0, true);
+                for (int64_t i = 0; i < nPos; ++i) {
+                    auto *v = getFreq(p, i, packed);
+                    if (v) std::copy_n(sites[i].freq, 20, v);
+                }
+            }
+        }
+        if (upload) engine.transfer(first, count, true);
+    }
+}
+
+// One cursor per independent cut. A pass advances each cursor to the next
+// postorder event before submitting a batch, preserving the serial visit order
+// inside a cut even when a swap moves an unvisited branch.
+AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal,
+                                      bool ml, std::vector<NNIStats> *stats, int64_t &done,
+                                      int64_t &changes, double &maxDelta) {
+    const bool nni = stats != nullptr;
+    if (options.extension != "CUDA" || sizeof(numeric_t) != sizeof(double) || nCons ||
+        options.nCodes != 20 || options.diskComputing || options.verbose > 1 ||
+        options.slow || cuts.empty()) return false;
+    // A quartet block has a serial likelihood fold. Narrow frontiers and
+    // heavily pruned rounds cost more to transfer than to score on the host.
+    const int minWidth = options.threads * (ml ? 16 : 32);
+    if ((int) cuts.size() < minWidth) return false;
+    if (nni && std::count(traversal.begin(), traversal.end(), ibool(true)) * 4 > nSeqs) return false;
+    if (ml) {
+        // The first length round starts with fractional, distance-model
+        // profiles. Only subsequent rounds have binary gap masks.
+        if (!transmat || options.fastexp || (!nni && !likelihood) ||
+            nPos + 40 * rates.rates.size() + 1 > 6144) return false;
+    } else if (!distanceMatrix || options.bionj) return false;
+
+    struct Cursor {
+        int cut, next, branch, current;
+        explicit Cursor(int c) : cut(c), next(0), branch(-1), current(-1) {}
+    };
+    std::vector<Cursor> cursors;
+    for (int cut : cuts) cursors.emplace_back(cut);
+    const int width = cursors.size();
+    std::unique_ptr<CudaQuartets> search;
+    std::unique_ptr<CudaMinimum> minimum;
+    if (ml) {
+        const std::vector<double> cat(rates.rates.begin(), rates.rates.end());
+        search.reset(new CudaQuartets(cudaTree(), cat.size(), cat.data(), rates.ratecat.data(),
+                                      options.mlAccuracy, width, nSeqs));
+    } else {
+        std::vector<const char *> leaves(nSeqs);
+        for (int i = 0; i < nSeqs; ++i) leaves[i] = profiles[i].codes;
+        minimum.reset(new CudaMinimum(nSeqs, nPos, cudaDistanceMatrix(), leaves, width));
+        transferMinimum(*minimum, true);
+    }
+    auto *jobs = ml ? search->jobs() : minimum->jobs();
+    auto prepare = [&](int count) {
+        if (ml) search->prepareUp(count);
+        else minimum->prepareUp(count);
+    };
+    auto up = [&](int node) { return int(nSeqs - node - 1); };
+    std::vector<ibool> cached(maxnode, false);
+    std::vector<int> work, rising, refresh, ancestors;
+    std::vector<int> level(maxnode);
+    auto rebuild = [&](const std::vector<int> &nodes) {
+        int j = 0;
+        for (int node : nodes) {
+            auto &q = jobs[j++];
+            q.node[0] = node;
+            for (int k = 0; k < 2; ++k) {
+                int id = child[node].child[k];
+                q.node[k + 2] = id;
+                q.length[k + 2] = branchlength[id];
+            }
+        }
+        if (j) prepare(j);
+    };
+    auto advance = [&](Cursor &c, bool &rises) {
+        while (true) {
+            if (c.current < 0) {
+                if (!nni) {
+                    if (c.next == child[c.cut].nChild) return false;
+                    c.branch = child[c.cut].child[c.next++];
+                } else {
+                    // A direct child may have swapped its two children since
+                    // the last call. Read its next child from the live topology.
+                    while (c.next < 2 * child[c.cut].nChild) {
+                        const int k = c.next++;
+                        int direct = child[c.cut].child[k / 2];
+                        if (child[direct].nChild) {
+                            c.branch = child[direct].child[k % 2];
+                            break;
+                        }
+                    }
+                    if (c.branch < 0) return false;
+                }
+                c.current = c.branch;
+            }
+            c.current = traversePostorder(c.current, traversal, nni ? &rises : nullptr, c.branch);
+            if (c.current < 0) c.branch = -1;
+            if (c.current >= nSeqs) return true;
+        }
+    };
+
+    for (;;) {
+        work.clear();
+        rising.clear();
+        for (auto &cursor : cursors) {
+            bool rises = false;
+            if (!advance(cursor, rises)) continue;
+            int node = cursor.current;
+            if (rises) {
+                for (int k = 0; k < 2; ++k) cached[child[node].child[k]] = false;
+                cached[node] = false;
+                rising.push_back(node);
+            } else work.push_back(node);
+        }
+        if (work.empty() && rising.empty()) break;
+        rebuild(rising);
+        if (work.empty()) continue;
+
+        // Cache the same holes as getUpProfile(), including holes above an
+        // existing cache entry. Paths in the frozen collar can share entries.
+        ancestors.clear();
+        for (int node : work) {
+            int p = nni ? parent[node] : node;
+            if (cached[p]) continue;
+            const auto start = ancestors.size();
+            for (; p != root; p = parent[p]) {
+                if (cached[p]) continue;
+                cached[p] = true;
+                ancestors.push_back(p);
+            }
+            std::reverse(ancestors.begin() + start, ancestors.end());
+        }
+        std::vector<std::vector<int>> levels;
+        for (int p : ancestors) {
+            int depth = level[parent[p]];
+            if (depth == int(levels.size())) levels.emplace_back();
+            levels[depth].push_back(p);
+            level[p] = depth + 1;
+        }
+        for (auto &batch : levels) {
+            int j = 0;
+            for (int node : batch) {
+                int64_t ids[4];
+                setupABCD(node, nullptr, nullptr, ids, ml);
+                auto &q = jobs[j++];
+                q.node[0] = up(node);
+                q.node[2] = ids[2];
+                q.node[3] = parent[node] == root ? int(ids[3]) : up(ids[3]);
+                q.length[2] = branchlength[ids[2]];
+                q.length[3] = branchlength[ids[3]];
+                level[node] = 0;
+                if (j == width) {
+                    prepare(j);
+                    j = 0;
+                }
+            }
+            if (j) prepare(j);
+        }
+
+        const int count = work.size();
+        for (int j = 0; j < count; ++j) {
+            int node = work[j];
+            auto &q = jobs[j];
+            const int a = child[node].child[0], b = child[node].child[1];
+            q.node[0] = a;
+            q.node[1] = b;
+            q.length[0] = branchlength[a];
+            q.length[1] = branchlength[b];
+            if (nni) {
+                const int c = sibling(node);
+                q.node[2] = c;
+                q.node[3] = up(parent[node]);
+                q.length[2] = branchlength[c];
+                q.length[3] = branchlength[parent[node]];
+                q.length[4] = branchlength[node];
+            } else {
+                q.node[2] = up(node);
+                q.node[3] = node;
+                q.length[2] = branchlength[node];
+            }
+        }
+        done += count;
+        if (!nni) {
+            search->optimizeLengths(count);
+            for (int j = 0; j < count; ++j) {
+                int node = work[j];
+                auto &q = jobs[j];
+                branchlength[q.node[0]] = q.length[0];
+                branchlength[q.node[1]] = q.length[1];
+                branchlength[node] = q.length[2];
+                cached[node] = false;
+            }
+            continue;
+        }
+        const CudaDistance *dist = nullptr;
+        if (ml) search->optimizeNNI(count);
+        else dist = minimum->distances(count);
+        refresh.clear();
+        for (int j = 0; j < count; ++j) {
+            const int node = work[j];
+            const auto &q = jobs[j];
+            int64_t ids[4] = {q.node[0], q.node[1], q.node[2], parent[node]};
+            double criteria[3];
+            numeric_t lengths[5];
+            NNI choice;
+            if (ml) {
+                choice = NNI(q.choice);
+                std::copy_n(q.loglk, 3, criteria);
+                std::copy_n(q.length, 5, lengths);
+            } else {
+                Besthit hit[6];
+                for (int k = 0; k < 6; ++k) {
+                    const auto &d = dist[6 * j + k];
+                    hit[k].weight = d.weight ? d.weight : 0.01;
+                    hit[k].dist = d.weight ? d.top / d.weight : 1.0;
+                }
+                double d[6];
+                finishPairDistances(hit, 4, d);
+                choice = scoreNNI(nullptr, d, criteria);
+                for (double &v : criteria) v = -v;
+            }
+            applyNNI(node, ids, choice, ml, lengths, criteria, *stats, changes, maxDelta);
+            for (int k = 0; k < 3; ++k) cached[ids[k]] = false;
+            if (choice != ABvsCD) {
+                cached[node] = cached[ids[3]] = false;
+                const int uncle = sibling(ids[3]);
+                if (uncle >= 0) cached[uncle] = false;
+                refresh.push_back(ids[3]);
+            }
+        }
+        rebuild(work);
+        rebuild(refresh);
+    }
+    if (ml) cudaDownloadProfiles();
+    else transferMinimum(*minimum, false);
+    return true;
+}

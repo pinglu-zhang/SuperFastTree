@@ -1,5 +1,11 @@
 
 #include "NeighbourJoining.h"
+#include "operations/DeterministicExp20.h"
+#include "operations/Brent.h"
+#if USE_CUDA
+#include "operations/CudaSupport.h"
+#include "operations/CudaQuartets.h"
+#endif
 #include <list>
 #include <tuple>
 #include <unordered_map>
@@ -342,9 +348,9 @@ AbsNeighbourJoining(int64_t)::getRateCategories() {
 AbsNeighbourJoining(double)::logCorrect(double dist) {
     const double maxscore = 3.0;
     if (options.nCodes == 4 && !options.useMatrix) { /* Jukes-Cantor */
-        dist = dist < 0.74 ? -0.75 * std::log(1.0 - dist * 4.0 / 3.0) : maxscore;
+        dist = dist < 0.74 ? -0.75 * deterministic_log(1.0 - dist * 4.0 / 3.0) : maxscore;
     } else {            /* scoredist-like */
-        dist = dist < 0.99 ? -1.3 * std::log(1.0 - dist) : maxscore;
+        dist = dist < 0.99 ? -1.3 * deterministic_log(1.0 - dist) : maxscore;
     }
     return (dist < maxscore ? dist : maxscore);
 }
@@ -1023,6 +1029,10 @@ AbsNeighbourJoining(void)::setOutDistance(int64_t iNode, int64_t nActive) {
     assert(iNode >= 0 && (parent.empty() || parent[iNode] < 0));
     Besthit dist;
     profileDist(profiles[iNode], outprofile, dist);
+    finishOutDistance(iNode, nActive, dist);
+}
+
+AbsNeighbourJoining(void)::finishOutDistance(int64_t iNode, int64_t nActive, const Besthit &dist) {
     debug().outprofileOps++;
 
     /* out(A) = sum(X!=A) d(A,X)
@@ -1131,45 +1141,41 @@ AbsNeighbourJoining(void)::setDistCriterion(int64_t nActive, Besthit &hit) {
     setCriterion(nActive, hit);
 }
 
-AbsNeighbourJoining(double)::SHSupport(const std::vector<int64_t> &col, double loglk[3],
-                                       std::vector<double> &site_likelihoods) {
-    assert(options.nBootstrap > 0);
-    double delta1 = loglk[0] - loglk[1];
-    double delta2 = loglk[0] - loglk[2];
-    double delta = delta1 < delta2 ? delta1 : delta2;
-
-    // The split's site likelihoods have no other consumers after bootstrapping.
-    for (double &lk : site_likelihoods) {
-        lk = std::log(lk);
+AbsNeighbourJoining(double)::SHSupport(const double *bootCounts, const double loglk[3],
+                                       double *site_likelihoods) {
+    const double delta = std::min(loglk[0] - loglk[1], loglk[0] - loglk[2]);
+    if (delta <= 0.0) {
+        return 0.0;
+    }
+    for (int64_t i = 0; i < 3 * nPos; ++i) {
+        site_likelihoods[i] = deterministic_log(site_likelihoods[i]);
     }
 
-    int64_t nSupport = 0;
-    for (int64_t iBoot = 0; iBoot < options.nBootstrap; iBoot++) {
-        double resampled[3];
-        for (int i = 0; i < 3; i++) {
-            resampled[i] = -loglk[i];
-        }
-        for (int64_t j = 0; j < nPos; j++) {
-            int64_t pos = col[iBoot * nPos + j];
-            for (int i = 0; i < 3; i++) {
-                resampled[i] += site_likelihoods[i * nPos + pos];
+    // Keep one tile of independent replicates in registers. Each lane visits
+    // positions in order and reuses the same count for all three topologies.
+    int64_t votes = 0;
+    const int64_t boots = options.nBootstrap;
+    for (int64_t b = 0; b < boots; b += 8) {
+        alignas(64) double x[8], y[8], z[8];
+        std::fill_n(x, 8, -loglk[0]);
+        std::fill_n(y, 8, -loglk[1]);
+        std::fill_n(z, 8, -loglk[2]);
+        for (int64_t p = 0; p < nPos; ++p) {
+            const double *counts = bootCounts + p * boots + b;
+            #pragma omp simd simdlen(8)
+            for (int lane = 0; lane < 8; ++lane) {
+                x[lane] += site_likelihoods[p] * counts[lane];
+                y[lane] += site_likelihoods[nPos + p] * counts[lane];
+                z[lane] += site_likelihoods[2 * nPos + p] * counts[lane];
             }
         }
-        int iBest = 0;
-        for (int i = 1; i < 3; i++) {
-            if (resampled[i] > resampled[iBest]) {
-                iBest = i;
-            }
-        }
-        double resample1 = resampled[iBest] - resampled[(iBest + 1) % 3];
-        double resample2 = resampled[iBest] - resampled[(iBest + 2) % 3];
-        double resampleDelta = resample1 < resample2 ? resample1 : resample2;
-        if (resampleDelta < delta) {
-            nSupport++;
+        for (int lane = 0; lane < std::min<int64_t>(8, boots - b); ++lane) {
+            const double high = std::max(x[lane], y[lane]), low = std::min(x[lane], y[lane]);
+            const double second = std::max(low, std::min(high, z[lane]));
+            votes += std::max(high, z[lane]) - second < delta;
         }
     }
-
-    return nSupport / (double) options.nBootstrap;
+    return votes / (double) boots;
 }
 
 AbsNeighbourJoining(void)::profileDist(Profile &profile1, Profile &profile2, Besthit &hit) {
@@ -1220,6 +1226,29 @@ AbsNeighbourJoining(void)::profileDist(Profile &profile1, Profile &profile2, Bes
             }
         }
         assert(j == sparse.nVectors);
+    } else if (matrix && n == 20) {
+        // Both inputs are packed. Advance the two offsets independently
+        // even when a gap on the other side skips this position.
+        int64_t ix = 0, iy = 0;
+        for (int64_t i = 0; i < nPos; ++i) {
+            const int cx = profile1.codes[i], cy = profile2.codes[i];
+            const numeric_t wx = profile1.weights[i], wy = profile2.weights[i];
+            const int64_t jx = ix, jy = iy;
+            ix += (wx > 0) & (cx == NOCODE);
+            iy += (wy > 0) & (cy == NOCODE);
+            if ((wx > 0) & (wy > 0)) {
+                const double weight = wx * wy;
+                denom += weight;
+                if ((cx != NOCODE) & (cy != NOCODE)) {
+                    top += weight * distanceMatrix.distances[cx][cy];
+                } else {
+                    auto *fx = cx == NOCODE ? profile1.vectors + jx * nCodeSize : distanceMatrix.codeFreq[cx];
+                    auto *fy = cy == NOCODE ? profile2.vectors + jy * nCodeSize : distanceMatrix.codeFreq[cy];
+                    top += weight * operations.vector_multiply3_sum(fx, fy, distanceMatrix.eigenval, 20);
+                }
+            }
+        }
+        assert(ix == profile1.nVectors && iy == profile2.nVectors);
     } else {
         int64_t iFreq1 = 0, iFreq2 = 0;
         for (int64_t i = 0; i < nPos; ++i) {
@@ -1496,7 +1525,7 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
         assert(0);            /* illegal nCodes */
     }
 
-    loglk += std::log(lk);
+    loglk += deterministic_log(lk);
     debug().nLkCompute++;
     return (loglk);
 }
@@ -1564,7 +1593,7 @@ AbsNeighbourJoining(double)::preparedPairLogLk(QuartetOpt &qo, double length) {
         }
     }
     debug().nLkCompute++;
-    return loglk + std::log(lk);
+    return loglk + deterministic_log(lk);
 }
 
 AbsNeighbourJoining(double)::pairNegLogLk(double x, QuartetOpt &qo) {
@@ -2126,7 +2155,7 @@ AbsNeighbourJoining(void)::rootSiblings(int64_t node, /*OUT*/int64_t sibs[2]) {
 AbsNeighbourJoining(void)::pSameVector(double length, std::vector<double> &pSame) {
     pSame.resize(rates.rates.size()); /* Value is 1 or 0 so vector operations can not be used*/
     for (int64_t iRate : rates.active) {
-        pSame[iRate] = 0.25 + 0.75 * std::exp((-4.0 / 3.0) * std::abs(length * rates.rates[iRate]));
+        pSame[iRate] = 0.25 + 0.75 * deterministic_exp((-4.0 / 3.0) * std::abs(length * rates.rates[iRate]));
     }
 }
 
@@ -2159,14 +2188,18 @@ AbsNeighbourJoining(void)::fillEigenRates(double length, numeric_t *expeigenRate
             minimum = row;
             relLen = options.MLMinRelBranchLength;
         }
-#ifndef NDEBUG
-        for (int64_t j = 0; j < options.nCodes; j++) {
-            expeigenRates[iRate * nCodeSize + j] = std::exp((double) relLen * transmat.eigenval[j]);
+        numeric_t *row = expeigenRates + iRate * nCodeSize;
+        if (options.fastexp == 0 && sizeof(numeric_t) == sizeof(double)) {
+            if (options.nCodes == 20 && op_t::ALIGNMENT == 64) {
+                deterministic_exp20(relLen, transmat.eigenval, row);
+            } else {
+                for (int j = 0; j < options.nCodes; ++j)
+                    row[j] = deterministic_exp(relLen * transmat.eigenval[j]);
+            }
+        } else {
+            operations.vector_multiply_by(transmat.eigenval, relLen, options.nCodes, row);
+            operations.fastexp(row, options.nCodes, options.fastexp);
         }
-#else
-        operations.vector_multiply_by(transmat.eigenval, relLen, options.nCodes, &expeigenRates[iRate * nCodeSize]);
-        operations.fastexp(&expeigenRates[iRate * nCodeSize], options.nCodes, options.fastexp);
-#endif
     }
 }
 
@@ -2962,6 +2995,7 @@ printNJ(std::ostream &out, std::vector<std::string> &names, Uniquify &unique, bo
 }
 
 AbsNeighbourJoining(void)::fastNJ() {
+    PhaseTimer timer(timing.nj);
     assert(nSeqs >= 1);
     if (nSeqs < 3) {
         root = maxnode++;
@@ -3010,6 +3044,14 @@ AbsNeighbourJoining(void)::fastNJ() {
     /* Initialize top-hits or visible set */
     if (m > 0) {
         tophits = make_unique2<TopHits>(options, maxnodes, m);
+#if USE_CUDA
+        if (options.extension == "CUDA" && options.doublePrecision && options.nCodes == 20 &&
+            distanceMatrix && !options.diskComputing && !options.fastest) {
+            std::vector<const char *> leaves(nSeqs);
+            for (int i = 0; i < nSeqs; ++i) leaves[i] = profiles[i].codes;
+            gpu.reset(new CudaJoining(nSeqs, nPos, m, cudaDistanceMatrix(), leaves));
+        }
+#endif
         setAllLeafTopHits(*tophits);
         resetTopVisible((int64_t) nSeqs, *tophits);
     } else if (!options.slow) {
@@ -3204,6 +3246,20 @@ AbsNeighbourJoining(void)::fastNJ() {
             totdiam += diameter[newnode] - diameter[join.i] - diameter[join.j];
         }
 
+#if USE_CUDA
+        if (gpu) {
+            CudaSite *sites = gpu->staging();
+            Profile &p = profiles[newnode];
+            int64_t index = 0;
+            for (int64_t i = 0; i < nPos; ++i) {
+                sites[i].code = p.codes[i];
+                sites[i].weight = p.weights[i];
+                const numeric_t *f = getFreq(p, i, index);
+                if (f) std::copy_n(f, 20, sites[i].freq);
+            }
+            gpu->join(newnode, join.i, join.j, nActive - 1, nActiveOutProfileReset == nActive - 1);
+        }
+#endif
         /* Store self-dist for use in other computations */
         Besthit _selfdist;
         profileDist(profiles[newnode], profiles[newnode], _selfdist);
@@ -3321,6 +3377,9 @@ AbsNeighbourJoining(void)::fastNJ() {
         log << strformat("Roundoff error in outprofile@end: WeightError %f FreqError %f", weighterror, freqerror)
             << std::endl;
     }
+#if USE_CUDA
+    gpu.reset();
+#endif
 }
 
 AbsNeighbourJoining(void)::traverseReliabilityNJ(int64_t &iDone, int64_t &iDoneT, int64_t node,
@@ -3683,6 +3742,9 @@ AbsNeighbourJoining(void)::collectLikelihoodNodes(TreeLikelihoodWork &work) {
 }
 
 AbsNeighbourJoining(void)::recomputeMLProfiles() {
+#if USE_CUDA
+    if (cudaRecomputeML()) return;
+#endif
     TreeLikelihoodWork work;
     collectLikelihoodNodes(work);
     recomputeMLProfiles(work);
@@ -3767,7 +3829,7 @@ AbsNeighbourJoining(void)::setBestHit(int64_t node, int64_t nActive, Besthit &be
     assert(parent[node] < 0);
     const Besthit empty = {node, -1, 0, (numeric_t) 1e20, (numeric_t) 1e20};
     bestjoin = empty;
-    #pragma omp parallel
+    #pragma omp parallel num_threads(std::min(16, options.threads))
     {
         Besthit best = empty;
         Besthit tmp;
@@ -4008,12 +4070,13 @@ AbsNeighbourJoining(void)::scanLeafTile(int64_t seed, int64_t first, const char 
 }
 
 AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
+    PhaseTimer timer(timing.top_hits);
     double close = options.tophitsClose;
     if (close < 0) {
         if (options.fastest && nSeqs >= 50000) {
             close = 0.99;
         } else {
-            double logN = std::log((double) nSeqs) / std::log(2.0);
+            double logN = deterministic_log((double) nSeqs) / deterministic_log(2.0);
             close = logN / (logN + 2.0);
         }
     }
@@ -4048,7 +4111,14 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
         }
     }
     std::vector<char> tiles;
-    if (!options.diskComputing) {
+#if USE_CUDA
+    const CudaDistance *seedDistances = nullptr, *closeDistances = nullptr;
+    std::vector<int> rowIndex(tophits.m);
+    const bool device = bool(gpu);
+#else
+    const bool device = false;
+#endif
+    if (!device && !options.diskComputing) {
         const int64_t nTiles = (nSeqs + leafTileSize - 1) / leafTileSize;
         tiles.resize(nTiles * nPos * leafTileSize, MAXCODES);
         #pragma omp parallel for schedule(static)
@@ -4069,7 +4139,7 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
     }
     int64_t iSeed = 0, seed = -1;
     double neardist, nearweight, nearcover;
-    #pragma omp parallel if(options.verbose <= 1)
+    #pragma omp parallel if(options.verbose <= 1 && !device) num_threads(std::min(options.threads, 16))
     {
         auto &worker = tophits.workers[omp_get_thread_num()];
         while (true) {
@@ -4084,6 +4154,10 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
                     const int64_t next = seeds[iSeed++];
                     if (tophits.topHitsLists[next].hits.empty()) {
                         seed = next;
+#if USE_CUDA
+                        if (gpu) seedDistances = gpu->seed(seed);
+                        else
+#endif
                         compactLeaf(seed, lookup, seedSites);
                         break;
                     }
@@ -4094,6 +4168,13 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
             }
             #pragma omp for schedule(static)
             for (int64_t first = 0; first < nSeqs; first += leafTileSize) {
+#if USE_CUDA
+                if (gpu) {
+                    for (int64_t j = first; j < std::min(first + leafTileSize, nSeqs); ++j)
+                        finishLeafHit(seed, j, seedDistances[j].top, seedDistances[j].weight, besthitsSeed[j]);
+                    continue;
+                }
+#endif
                 const char *tile = tiles.empty() ? nullptr : tiles.data() + first * nPos;
                 scanLeafTile(seed, first, tile, seedSites, besthitsSeed.data() + first);
             }
@@ -4113,6 +4194,24 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
                 nearweight /= 2.0 * tophits.m;
                 nearweight *= 1.0 - 2.0 * neardist / 3.0;
                 nearcover = 1.0 - neardist / 2.0;
+#if USE_CUDA
+                if (gpu) {
+                    auto &left = gpu->rows;
+                    auto &right = gpu->cols;
+                    left.clear();
+                    right.clear();
+                    for (int i = 0; i < 2 * tophits.m; ++i) {
+                        int j = besthitsSeed[i].j;
+                        right.push_back(j);
+                        if (i < tophits.m && tophits.topHitsLists[j].hits.empty()) {
+                            rowIndex[i] = left.size();
+                            left.push_back(j);
+                        }
+                    }
+                    if (!left.empty())
+                        closeDistances = gpu->pairs(left.data(), left.size(), right.data(), right.size(), true);
+                }
+#endif
                 if (options.verbose > 2) {
                     log << strformat("Distance limit for close neighbors %f weight %f ungapped %" PRId64,
                                      neardist, nearweight, nPos - nGaps[seed]) << std::endl;
@@ -4156,8 +4255,22 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
                 }
                 auto &neighbors = worker.combined;
                 neighbors.resize(nUse);
-                compactLeaf(closeNode, lookup, worker.sites);
-                transferBestHits(nSeqs, closeNode, besthitsSeed, nUse, neighbors.data(), &worker.sites);
+#if USE_CUDA
+                if (gpu) {
+                    const CudaDistance *row = closeDistances + rowIndex[iClose] * 2 * tophits.m;
+                    for (int i = 0; i < nUse; ++i) {
+                        int other = besthitsSeed[i].j;
+                        if (other == closeNode)
+                            neighbors[i] = {closeNode, other, 0, (numeric_t) -1e20, (numeric_t) 1e20};
+                        else
+                            finishLeafHit(closeNode, other, row[i].top, row[i].weight, neighbors[i]);
+                    }
+                } else
+#endif
+                {
+                    compactLeaf(closeNode, lookup, worker.sites);
+                    transferBestHits(nSeqs, closeNode, besthitsSeed, nUse, neighbors.data(), &worker.sites);
+                }
                 sortSaveBestHits(closeNode, neighbors, nUse, second ? tophits.q : tophits.m, tophits);
                 nHasTopHits++;
             }
@@ -4396,7 +4509,13 @@ AbsNeighbourJoining(void)::getBestFromTopHits(int64_t iNode, int64_t nActive, To
     }
     // Only changed ancestors and stale partners need a full scan of the alignment.
     // Gate on that work, not the many cheap criterion-only updates.
-    #pragma omp parallel for schedule(static) if(updates * nPos >= 2048)
+#if USE_CUDA
+    if (gpu && updates * nPos >= 32768) {
+        batchCandidates(candidates, nActive, true);
+        updates = 0;
+    }
+#endif
+    #pragma omp parallel for schedule(static) if(updates * nPos >= 8192) num_threads(std::min(options.threads, 8))
     for (int64_t k = 0; k < (int64_t) candidates.size(); k++) {
         Besthit &bh = candidates[k];
         if (bh.dist == (numeric_t) -1e20) {
@@ -4469,7 +4588,7 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
        limit of log2(m) would mean a refresh after
        m joins, which is about what we want.
     */
-    int64_t tophitAgeLimit = std::max((int64_t) 1, (int64_t) (0.5 + std::log((double) tophits.m) / std::log(2.0)));
+    int64_t tophitAgeLimit = std::max((int64_t) 1, (int64_t) (0.5 + deterministic_log((double) tophits.m) / deterministic_log(2.0)));
 
     /* Either use the merged list as candidate top hits, or
        move from 2nd level to 1st level, or do a refresh
@@ -4568,10 +4687,18 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
         debug().nRefreshTopHits++;
         lNew.age = 0;
 
+        auto &allhits = tophits.scan;
+        allhits.resize(maxnode);
+#if USE_CUDA
+        if (gpu) {
+            refreshDistances(newnode, nActive, allhits);
+        } else
+#endif
+        {
         /* ensure all out-distances are up to date ahead of time
            to avoid any data overwriting issues.
         */
-        #pragma omp parallel for schedule(static, 8) if(options.verbose <= 1 && nActive >= 32)
+        #pragma omp parallel for schedule(static, 8) if(options.verbose <= 1 && nActive >= 32) num_threads(std::min(16, options.threads))
         for (int64_t iNode = 0; iNode < maxnode; iNode++) {
             if (parent[iNode] < 0) {
                 if (options.fastest) {
@@ -4587,19 +4714,29 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
         }
 
         /* exhaustively get the best 2*m hits for newnode, set visible, and save the top m */
-        auto &allhits = tophits.scan;
-        allhits.resize(maxnode);
         assert(2 * tophits.m <= maxnode);
         Besthit bh;
         setBestHit(newnode, nActive, bh, allhits.data());
+        }
         std::partial_sort(allhits.begin(), allhits.begin() + 2 * tophits.m,
                           allhits.end(), CompareHitsByCriterion());
         sortSaveBestHits(newnode, allhits, 2 * tophits.m, tophits.m, tophits, false);
 
         /* Do not need to call UpdateVisible because we set visible below */
 
+#if USE_CUDA
+        const CudaDistance *transfer = nullptr;
+        if (gpu) {
+            auto &ids = gpu->cols;
+            ids.clear();
+            int valid = 0;
+            while (valid < 2 * tophits.m && allhits[valid].j >= 0)
+                ids.push_back(allhits[valid++].j);
+            transfer = gpu->pairs(ids.data(), std::min<int64_t>(valid, tophits.m), ids.data(), valid);
+        }
+#endif
         /* And use the top 2*m entries to expand other best-hit lists, but only for top m */
-        #pragma omp parallel for schedule(dynamic) if(options.verbose <= 1)
+        #pragma omp parallel for schedule(dynamic) if(options.verbose <= 1) num_threads(std::min(16, options.threads))
         for (int64_t iHit = 0; iHit < tophits.m; iHit++) {
             if (allhits[iHit].i < 0) {
                 continue;
@@ -4629,6 +4766,19 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
             assert(nNewHits > 0);
 
             transferBestHits(nActive, iNode, allhits, 2 * nNewHits, &bothList[nHitsOld], nullptr);
+#if USE_CUDA
+            if (transfer) {
+                const auto width = gpu->cols.size();
+                const auto *row = transfer + iHit * width;
+                for (int i = 0; i < 2 * nNewHits && i < (int) width; ++i) {
+                    Besthit &hit = bothList[nHitsOld + i];
+                    if (hit.j != iNode && hit.dist == (numeric_t) -1e20) {
+                        finishCudaHit(hit, row[i], nActive);
+                        hit.criterion = (numeric_t) 1e20;
+                    }
+                }
+            }
+#endif
             /* rely on UniqueBestHits to update dist and/or criterion */
             auto &uniqueList2 = worker.unique;
             uniqueList2.clear();
@@ -4937,12 +5087,18 @@ AbsNeighbourJoining(void)::uniqueBestHits(int64_t nActive, std::vector<Besthit> 
             setCriterion(nActive, hit);
         }
     };
-    if (options.threads == 1 || omp_in_parallel() || out.size() * nPos < 4096) {
+#if USE_CUDA
+    if (gpu && omp_get_level() == 0 && out.size() * nPos >= 16384) {
+        batchCandidates(out, nActive, false);
+        return;
+    }
+#endif
+    if (options.threads == 1 || omp_get_level() || out.size() * nPos < 8192) {
         for (Besthit &hit : out) {
             score(hit);
         }
     } else {
-        #pragma omp parallel for schedule(static)
+        #pragma omp parallel for schedule(static) num_threads(std::min(options.threads, 8))
         for (int64_t i = 0; i < (int64_t) out.size(); ++i) {
             score(out[i]);
         }
@@ -5167,6 +5323,7 @@ AbsNeighbourJoining(inline void)::traverseOptimizeAllBranchLengths(int64_t &iDon
 }
 
 AbsNeighbourJoining(void)::optimizeAllBranchLengths() {
+    PhaseTimer timer(timing.ml_len);
     if (nSeqs < 2) {
         return;
     }
@@ -5187,7 +5344,13 @@ AbsNeighbourJoining(void)::optimizeAllBranchLengths() {
     if (options.threadsLevel > 2) {
         // Length optimization changes the current node and its children. Leave
         // the cut root's length and profile visible to all other tasks unchanged.
-        forEachSubtree(treePartitioning(1), [&](int64_t node, std::unique_ptr<Profile> localUp[]) {
+        const auto cuts = treePartitioning(1);
+#if USE_CUDA
+        int64_t changes = 0;
+        double maxDelta = 0;
+        if (!cudaWaves(cuts, traversal, true, nullptr, iDone, changes, maxDelta))
+#endif
+        forEachSubtree(cuts, [&](int64_t node, std::unique_ptr<Profile> localUp[]) {
             int64_t done = 0;
             for (int i = 0; i < child[node].nChild; ++i) {
                 traverseOptimizeAllBranchLengths(iDone, done, child[node].child[i], localUp, traversal);
@@ -5295,7 +5458,7 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &
     }
     if (site_loglk) {
         for (int64_t i = 0; i < nPos; ++i) {
-            site_loglk[i] += std::log(product[i]);
+            site_loglk[i] += deterministic_log(product[i]);
         }
     }
 
@@ -5320,7 +5483,7 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &
 
     if (options.nCodes == 4 && !transmat) {
         int64_t nGaps = 0;
-        double logNCodes = std::log((double) options.nCodes);
+        double logNCodes = deterministic_log((double) options.nCodes);
         for (int64_t i = 0; i < nPos; i++) {
             int nGapsThisPos = 0;
             for (int64_t node = 0; node < (int64_t) nSeqs; node++) {
@@ -5365,10 +5528,10 @@ AbsNeighbourJoining(double)::gammaLogLk(Siteratelk &s, double gamma_loglk_sites[
         }
         double rellk = 0; /* likelihood scaled by exp(maxloglk) */
         for (int64_t iRate = 0; iRate < (int64_t) rates.rates.size(); iRate++) {
-            double lk = std::exp(s.site_loglk[nPos * iRate + iPos] - maxloglk);
+            double lk = deterministic_exp(s.site_loglk[nPos * iRate + iPos] - maxloglk);
             rellk += lk * dRate[iRate];
         }
-        double loglk_site = maxloglk + std::log(rellk);
+        double loglk_site = maxloglk + deterministic_log(rellk);
         loglk += loglk_site;
         if (gamma_loglk_sites != nullptr) {
             gamma_loglk_sites[iPos] = loglk_site;
@@ -5379,6 +5542,7 @@ AbsNeighbourJoining(double)::gammaLogLk(Siteratelk &s, double gamma_loglk_sites[
 
 AbsNeighbourJoining(double)::
 rescaleGammaLogLk(std::vector<numeric_t, typename op_t::Allocator> &rates, std::vector<double> &site_loglk) {
+    PhaseTimer timer(timing.gamma);
     Siteratelk s = { /*mult*/1.0, /*alpha*/1.0, rates.data(), site_loglk.data()};
     double fx, f2x;
     int i;
@@ -5456,19 +5620,26 @@ AbsNeighbourJoining(void)::MLSiteRates(std::vector<numeric_t, typename op_t::All
         return;
     }
     /* Even spacing from 1/nRate to nRate */
-    double logNCat = std::log((double) options.nRateCats);
+    double logNCat = deterministic_log((double) options.nRateCats);
     double logMinRate = -logNCat;
     double logMaxRate = logNCat;
     double logd = (logMaxRate - logMinRate) / (double) (options.nRateCats - 1);
 
     for (int64_t i = 0; i < options.nRateCats; i++) {
-        _rates[i] = std::exp(logMinRate + logd * (double) i);
+        _rates[i] = deterministic_exp(logMinRate + logd * (double) i);
     }
 }
 
 
 AbsNeighbourJoining(void)::MLSiteLikelihoodsByRate(std::vector<numeric_t, typename op_t::Allocator> &_rates,
                                                    std::vector<double> &site_loglk) {
+    PhaseTimer timer(timing.site_lk);
+#if USE_CUDA
+    if (cudaSweep(_rates, site_loglk)) {
+        recomputeMLProfiles();
+        return;
+    }
+#endif
     site_loglk.resize(nPos * options.nRateCats);
     /* save the original rates */
     assert(!rates.rates.empty());
@@ -5550,7 +5721,7 @@ AbsNeighbourJoining(void)::setMLRates() {
         double dBest = -1e20;
         for (int64_t iRate = 0; iRate < options.nRateCats; iRate++) {
             double site_loglk_with_prior = site_loglk[nPos * iRate + iPos]
-                                           + 2.0 * std::log(_rates[iRate]) - 3.0 * _rates[iRate];
+                                           + 2.0 * deterministic_log(_rates[iRate]) - 3.0 * _rates[iRate];
             if (site_loglk_with_prior > dBest) {
                 iBest = iRate;
                 dBest = site_loglk_with_prior;
@@ -5761,12 +5932,113 @@ AbsNeighbourJoining(void)::forEachSubtree(
     #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
 
+AbsNeighbourJoining(void)::applyNNI(int64_t node, const int64_t ids[4], NNI choice, bool useML,
+                                     numeric_t newlength[5], const double criteria[3], std::vector<NNIStats> &stats,
+                                     int64_t &nNNIThisRound, double &dMaxDelta) {
+    const int64_t nodeA = ids[0], nodeB = ids[1], nodeC = ids[2], nodeD = ids[3];
+    const double supportThreshold = useML ? Constants::treeLogLkDelta : options.MEMinDelta;
+    if (choice == ACvsBD) {
+        /* swap B and C */
+        replaceChild(node, nodeB, nodeC);
+        replaceChild(parent[node], nodeC, nodeB);
+    } else if (choice == ADvsBC) {
+        /* swap A and C */
+        replaceChild(node, nodeA, nodeC);
+        replaceChild(parent[node], nodeC, nodeA);
+    }
+
+    if (useML) {
+        /* update branch length for the internal branch, and of any
+       branches that lead to leaves, b/c those will not are not
+       the internal branch for NNI and would not otherwise be set.
+        */
+        if (choice == ADvsBC) {
+            /* For ADvsBC, MLQuartetNNI swaps B with D, but we swap A with C */
+            double length2[5] = {newlength[LEN_C], newlength[LEN_D],
+                                 newlength[LEN_A], newlength[LEN_B],
+                                 newlength[LEN_I]};
+
+            for (int i = 0; i < 5; i++) {
+                newlength[i] = length2[i];
+            }
+            /* and swap A and C */
+            double tmp = newlength[LEN_A];
+            newlength[LEN_A] = newlength[LEN_C];
+            newlength[LEN_C] = tmp;
+        } else if (choice == ACvsBD) {
+            /* swap B and C */
+            double tmp = newlength[LEN_B];
+            newlength[LEN_B] = newlength[LEN_C];
+            newlength[LEN_C] = tmp;
+        }
+
+        branchlength[node] = newlength[LEN_I];
+        branchlength[nodeA] = newlength[LEN_A];
+        branchlength[nodeB] = newlength[LEN_B];
+        branchlength[nodeC] = newlength[LEN_C];
+        branchlength[nodeD] = newlength[LEN_D];
+    }
+
+    if (options.verbose > 2 && (choice != ABvsCD || options.verbose > 2)) {
+        log << strformat("NNI around %" PRId64 ": Swap A=%" PRId64 " B=%" PRId64 " C=%" PRId64
+                         " D=out(C) -- choose %s %s %.4f",
+                         node, nodeA, nodeB, nodeC,
+                         choice == ACvsBD ? "AC|BD" : (choice == ABvsCD ? "AB|CD" : "AD|BC"),
+                         useML ? "delta-loglk" : "-deltaLen",
+                         criteria[choice] - criteria[ABvsCD]) << std::endl;
+    }
+    if (options.verbose >= 3 && options.slow && useML) {
+        log << strformat("Old tree lk -- %.4f\n", treeLogLk(/*site_likelihoods*/nullptr)) << std::endl;
+    }
+
+    /* update stats, *dMaxDelta, etc. */
+    if (choice == ABvsCD) {
+        stats[node].age++;
+    } else {
+        if (useML) {
+            debug().nML_NNI++;
+        } else {
+            debug().nNNI++;
+        }
+        nNNIThisRound++;
+        stats[node].age = 0;
+        stats[nodeA].age = 0;
+        stats[nodeB].age = 0;
+        stats[nodeC].age = 0;
+        stats[nodeD].age = 0;
+    }
+    stats[node].delta = criteria[choice] - criteria[ABvsCD]; /* 0 if ABvsCD */
+    if (stats[node].delta > dMaxDelta) {
+        dMaxDelta = stats[node].delta;
+    }
+
+    /* support is improvement of score for self over better of alternatives */
+    stats[node].support = 1e20;
+    for (int i = 0; i < 3; i++) {
+        if (choice != i && criteria[choice] - criteria[i] < stats[node].support) {
+            stats[node].support = criteria[choice] - criteria[i];
+        }
+    }
+
+    /* subtreeAge is the number of rounds since self or descendent had a significant improvement */
+    if (stats[node].delta > supportThreshold) {
+        stats[node].subtreeAge = 0;
+    } else {
+        stats[node].subtreeAge++;
+        for (int i = 0; i < 2; i++) {
+            int64_t ichild = child[node].child[i];
+            if (stats[node].subtreeAge > stats[ichild].subtreeAge) {
+                stats[node].subtreeAge = stats[ichild].subtreeAge;
+            }
+        }
+    }
+}
+
 AbsNeighbourJoining(inline void)::traverseNNI(int64_t &iDone, int64_t iRound, int64_t nRounds, int64_t &nNNIThisRound,
                                               bool useML, std::vector<NNIStats> &stats, double &dMaxDelta, int64_t node,
                                               std::unique_ptr<Profile> upProfiles[], std::vector<ibool> &traversal,
                                               const std::function<void()> &showlog) {
     const bool parallel = omp_in_parallel();
-    double supportThreshold = useML ? Constants::treeLogLkDelta : options.MEMinDelta;
     int64_t branchRoot = node;
     bool bUp;
     while ((node = traversePostorder(node, traversal, &bUp, branchRoot)) >= 0) {//level-2
@@ -5841,101 +6113,7 @@ AbsNeighbourJoining(inline void)::traverseNNI(int64_t &iDone, int64_t iRound, in
                 criteria[i] = -criteria[i];
         }
 
-        if (choice == ACvsBD) {
-            /* swap B and C */
-            replaceChild(node, nodeB, nodeC);
-            replaceChild(parent[node], nodeC, nodeB);
-        } else if (choice == ADvsBC) {
-            /* swap A and C */
-            replaceChild(node, nodeA, nodeC);
-            replaceChild(parent[node], nodeC, nodeA);
-        }
-
-        if (useML) {
-            /* update branch length for the internal branch, and of any
-           branches that lead to leaves, b/c those will not are not
-           the internal branch for NNI and would not otherwise be set.
-            */
-            if (choice == ADvsBC) {
-                /* For ADvsBC, MLQuartetNNI swaps B with D, but we swap A with C */
-                double length2[5] = {newlength[LEN_C], newlength[LEN_D],
-                                     newlength[LEN_A], newlength[LEN_B],
-                                     newlength[LEN_I]};
-
-                for (int i = 0; i < 5; i++) {
-                    newlength[i] = length2[i];
-                }
-                /* and swap A and C */
-                double tmp = newlength[LEN_A];
-                newlength[LEN_A] = newlength[LEN_C];
-                newlength[LEN_C] = tmp;
-            } else if (choice == ACvsBD) {
-                /* swap B and C */
-                double tmp = newlength[LEN_B];
-                newlength[LEN_B] = newlength[LEN_C];
-                newlength[LEN_C] = tmp;
-            }
-
-            branchlength[node] = newlength[LEN_I];
-            branchlength[nodeA] = newlength[LEN_A];
-            branchlength[nodeB] = newlength[LEN_B];
-            branchlength[nodeC] = newlength[LEN_C];
-            branchlength[nodeD] = newlength[LEN_D];
-        }
-
-        if (options.verbose > 2 && (choice != ABvsCD || options.verbose > 2)) {
-            log << strformat("NNI around %" PRId64 ": Swap A=%" PRId64 " B=%" PRId64 " C=%" PRId64
-                             " D=out(C) -- choose %s %s %.4f",
-                             node, nodeA, nodeB, nodeC,
-                             choice == ACvsBD ? "AC|BD" : (choice == ABvsCD ? "AB|CD" : "AD|BC"),
-                             useML ? "delta-loglk" : "-deltaLen",
-                             criteria[choice] - criteria[ABvsCD]) << std::endl;
-        }
-        if (options.verbose >= 3 && options.slow && useML) {
-            log << strformat("Old tree lk -- %.4f\n", treeLogLk(/*site_likelihoods*/nullptr)) << std::endl;
-        }
-
-        /* update stats, *dMaxDelta, etc. */
-        if (choice == ABvsCD) {
-            stats[node].age++;
-        } else {
-            if (useML) {
-                debug().nML_NNI++;
-            } else {
-                debug().nNNI++;
-            }
-            nNNIThisRound++;
-            stats[node].age = 0;
-            stats[nodeA].age = 0;
-            stats[nodeB].age = 0;
-            stats[nodeC].age = 0;
-            stats[nodeD].age = 0;
-        }
-        stats[node].delta = criteria[choice] - criteria[ABvsCD]; /* 0 if ABvsCD */
-        if (stats[node].delta > dMaxDelta) {
-            dMaxDelta = stats[node].delta;
-        }
-
-        /* support is improvement of score for self over better of alternatives */
-        stats[node].support = 1e20;
-        for (int i = 0; i < 3; i++) {
-            if (choice != i && criteria[choice] - criteria[i] < stats[node].support) {
-                stats[node].support = criteria[choice] - criteria[i];
-            }
-        }
-
-        /* subtreeAge is the number of rounds since self or descendent had a significant improvement */
-        if (stats[node].delta > supportThreshold) {
-            stats[node].subtreeAge = 0;
-        } else {
-            stats[node].subtreeAge++;
-            for (int i = 0; i < 2; i++) {
-                int64_t ichild = child[node].child[i];
-                if (stats[node].subtreeAge > stats[ichild].subtreeAge) {
-                    stats[node].subtreeAge = stats[ichild].subtreeAge;
-                }
-            }
-        }
+        applyNNI(node, nodeABCD, choice, useML, newlength, criteria, stats, nNNIThisRound, dMaxDelta);
 
         /* update profiles and free up unneeded up-profiles */
         if (choice == ABvsCD) {
@@ -5962,6 +6140,7 @@ AbsNeighbourJoining(inline void)::traverseNNI(int64_t &iDone, int64_t iRound, in
 
 AbsNeighbourJoining(int64_t)::DoNNI(int64_t iRound, int64_t nRounds, bool useML, std::vector<NNIStats> &stats,
                                     double &dMaxDelta) {
+    PhaseTimer timer(useML ? timing.ml_nni : timing.me_nni);
 /* For each non-root node N, with children A,B, sibling C, and uncle D,
      we compare the current topology AB|CD to the alternate topologies
      AC|BD and AD|BC, by using the 4 relevant profiles.
@@ -6080,7 +6259,11 @@ AbsNeighbourJoining(int64_t)::DoNNI(int64_t iRound, int64_t nRounds, bool useML,
     // Slow updates propagate all the way to the root. Otherwise an NNI
     // modifies at most the parent, so start two edges below each cut.
     if (!options.slow && options.threadsLevel > 1) {
-        forEachSubtree(treePartitioning(2), [&](int64_t node, std::unique_ptr<Profile> localUp[]) {
+        const auto cuts = treePartitioning(2);
+#if USE_CUDA
+        if (!cudaWaves(cuts, traversal, useML, &stats, iDone, nNNIThisRound, dMaxDelta))
+#endif
+        forEachSubtree(cuts, [&](int64_t node, std::unique_ptr<Profile> localUp[]) {
             for (int j = 0; j < child[node].nChild; ++j) {
                 int64_t directChild = child[node].child[j];
                 for (int k = 0; k < child[directChild].nChild; ++k) {
@@ -6112,7 +6295,7 @@ AbsNeighbourJoining(int64_t)::DoNNI(int64_t iRound, int64_t nRounds, bool useML,
 AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
                                        const std::vector<int64_t> &order,
                                        std::unique_ptr<Profile> upProfiles[]) {
-    // A negative reference denotes a profile at the start of the chain.
+    // A negative reference denotes a profile at the last commit.
     // Each update records the two input versions, so that a subsequent swap
     // cannot change an earlier average. Evaluate only versions read by a
     // quartet or still visible after rolling back a chain's rejected suffix.
@@ -6147,7 +6330,10 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
         version[i] = -i - 1;
         nodeID[i] = i + 1;
     }
-    std::vector<Average> edits(4 * options.maxSPRLength);
+    const size_t profileBytes = nPos * nCodeSize * sizeof(numeric_t);
+    const int64_t cacheSize = std::min<size_t>(128, 1 + (8 << 20) / (profileBytes + 1));
+    // Each step and its possible rollback change at most two averages each.
+    std::vector<Average> edits(cacheSize + 4 * options.maxSPRLength);
     auto id = [&](int64_t ref) { return ref < 0 ? nodeID[-ref - 1] : edits[ref].id; };
     int64_t used = 0;
     auto defer = [&](int64_t node) {
@@ -6173,8 +6359,7 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
         uint64_t id = 0;
         std::unique_ptr<Profile> value;
     };
-    const size_t profileBytes = nPos * nCodeSize * sizeof(numeric_t);
-    std::vector<Saved> saved(std::min<size_t>(128, 1 + (8 << 20) / (profileBytes + 1)));
+    std::vector<Saved> saved(cacheSize);
     std::vector<std::unique_ptr<Profile>> pool;
     auto recycle = [&](uint64_t key, std::unique_ptr<Profile> &value) {
         Saved &entry = saved[key % saved.size()];
@@ -6198,13 +6383,59 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
         }
         return false;
     };
+    auto average = [&](Profile &out, Profile &x, Profile &y) {
+        if (!distanceMatrix || options.nCodes != 20 || nCons) {
+            averageProfile(out, x, y, 0.5);
+            return;
+        }
+        // Scratch profiles reserve one vector per site. Pack and normalize
+        // while decoding each input once, retaining the canonical dot order.
+        int64_t ix = 0, iy = 0, count = 0;
+        for (int64_t i = 0; i < nPos; ++i) {
+            const numeric_t wx = x.weights[i], wy = y.weights[i];
+            const int cx = x.codes[i], cy = y.codes[i];
+            const double a = wx * 0.5, b = wy * 0.5;
+            auto *fx = getFreq(x, i, ix);
+            auto *fy = getFreq(y, i, iy);
+            out.weights[i] = a + b;
+            out.codes[i] = NOCODE;
+            if (out.weights[i] <= 0) {
+                continue;
+            }
+            out.codes[i] = wx <= 0 ? cy : (wy <= 0 || cx == cy ? cx : NOCODE);
+            if (out.codes[i] != NOCODE) {
+                continue;
+            }
+            auto *f = out.vectors + nCodeSize * count++;
+            if (wx <= 0) {
+                operations.vector_multiply_by(fy, b, 20, f);
+            } else {
+                operations.vector_multiply_by(fx ? fx : distanceMatrix.codeFreq[cx], a, 20, f);
+                if (wy > 0) {
+                    operations.vector_add_mult(f, fy ? fy : distanceMatrix.codeFreq[cy], b, 20);
+                }
+            }
+            const double total = operations.vector_multiply_sum(f, distanceMatrix.eigentot, 20);
+            if (total > options.fPostTotalTolerance) {
+                operations.vector_multiply_by(f, 1.0 / total, 20, f);
+            } else {
+                std::copy_n(distanceMatrix.codeFreq[0], 20, f);
+            }
+        }
+        out.nVectors = count;
+        out.nGaps = 0;
+        auto &stats = debug();
+        stats.nProfileFreqAlloc += count;
+        stats.nProfileFreqAvoid += nPos - count;
+        ++stats.profileAvgOps;
+    };
     std::function<Profile *(int64_t)> read = [&](int64_t ref) -> Profile * {
         if (ref < 0) {
             return &profiles[-ref - 1];
         }
         Average &edit = edits[ref];
         if (!edit.value && !acquire(edit.id, edit.value)) {
-            averageProfile(*edit.value, *read(edit.left), *read(edit.right), 0.5);
+            average(*edit.value, *read(edit.left), *read(edit.right));
         }
         return edit.value.get();
     };
@@ -6282,13 +6513,13 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
                 const int64_t a = version[sibs[0]], b = version[sibs[1]];
                 upID[p] = averageID(id(a), id(b));
                 if (!acquire(upID[p], upProfiles[p])) {
-                    averageProfile(*upProfiles[p], *read(a), *read(b), 0.5);
+                    average(*upProfiles[p], *read(a), *read(b));
                 }
             } else {
                 const int64_t a = version[sibling(p)];
                 upID[p] = averageID(id(a), upID[parent[p]]);
                 if (!acquire(upID[p], upProfiles[p])) {
-                    averageProfile(*upProfiles[p], *read(a), *upProfiles[parent[p]], 0.5);
+                    average(*upProfiles[p], *read(a), *upProfiles[parent[p]]);
                 }
             }
         }
@@ -6424,7 +6655,12 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
                         SprStep &step = steps[--length];
                         swap(step.nodes[1], step.nodes[0]);
                     }
-                    commit();
+                    // Rejected trials often overwrite each other's surviving
+                    // averages before anyone reads them. Keep them lazy until
+                    // an accepted move or the next full trial needs space.
+                    if (best > 0 || used > cacheSize) {
+                        commit();
+                    }
                     if (best > 0) {
                         ++debug().nSPR;
                         while (!active.empty()) {
@@ -6441,6 +6677,7 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
                     }
                 }
             }
+            commit();
             stop = true;
             measure();
         }
@@ -6448,6 +6685,7 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
 }
 
 AbsNeighbourJoining(void)::SPR(int64_t iRound, int64_t nRounds) {
+    PhaseTimer timer(timing.me_spr);
     /* Given a non-root node N with children A,B, sibling C, and uncle D,
        we can try to move A by doing three types of moves (4 choices):
        "down" -- swap A with a child of B (if B is not a leaf) [2 choices]
@@ -6933,172 +7171,288 @@ AbsNeighbourJoining(void)::testSplitsMinEvo(SplitCount &splitcount) {
 }
 
 AbsNeighbourJoining(void)::testSplitsML(SplitCount &splitcount) {
+    PhaseTimer timer(timing.support);
     splitcount = {};
-
-    std::vector<int64_t> col;
+    std::vector<double> bootCounts;
     if (options.nBootstrap > 0) {
+        std::vector<int64_t> col;
         resampleColumns(col);
-    }
-
-    int64_t iDone = 0;
-    std::vector<ibool> traversal(maxnodes, false);
-    std::vector<std::unique_ptr<Profile>> upProfiles(maxnodes);
-    if (options.threadsLevel > 0) {
-        forEachSubtree(treePartitioning(0), [&](int64_t node, std::unique_ptr<Profile> localUp[]) {
-            SplitCount part = {};
-            int64_t done = 0;
-            traverseTestSplitsML(iDone, done, node, part, col, localUp, traversal);
-            mergeSplitCounts(splitcount, part);
-            #pragma omp critical
-            { iDone += done; }
-        });
-    }
-
-    int64_t iDoneT = 0;
-    traverseTestSplitsML(iDone, iDoneT, root, splitcount, col, upProfiles.data(), traversal);
-
-}
-
-AbsNeighbourJoining(inline void)::traverseTestSplitsML(int64_t &iDone, int64_t &iDoneT, int64_t node,
-                                                       SplitCount &splitcount, const std::vector<int64_t> &col,
-                                                       std::unique_ptr<Profile> upProfiles[],
-                                                       std::vector<ibool> &traversal) {
-    int64_t branchRoot = node;
-    auto &site_likelihoods = mlScratch().sites;
-    site_likelihoods.resize(3 * nPos);
-    while ((node = traversePostorder(node, traversal, /*pUp*/nullptr, branchRoot)) >= 0) {
-        const double tolerance = 1e-6;
-
-        if (node < (int64_t) nSeqs || node == root) {
-            continue; /* nothing to do for leaves or root */
+        // A final partial SIMD tile can read through the end of the last row.
+        bootCounts.assign(nPos * options.nBootstrap + 7, 0.0);
+        for (int64_t b = 0; b < options.nBootstrap; ++b) {
+            for (int64_t p = 0; p < nPos; ++p) {
+                ++bootCounts[col[b * nPos + p] * options.nBootstrap + b];
+            }
         }
+    }
 
-        if (iDoneT > 0 && (iDoneT % 100) == 0) {
-            if (!omp_in_parallel() || options.verbose > 0) {
-                #pragma omp critical
-                {
-                    iDone += iDoneT;
-                    iDoneT = 0;
-                    progressReport.print("ML split tests for %6" PRId64 " of %6" PRId64 " internal splits", iDone,
-                                         (int64_t) (nSeqs - 3));
+    TreeLikelihoodWork work;
+    collectLikelihoodNodes(work);
+    if (work.nodes.size() <= 1) {
+        return;
+    }
+    const int64_t total = work.nodes.size() - 1;
+    std::vector<int64_t> sizes(maxnode), depth(maxnode);
+    std::vector<int> consumers(maxnode);
+    for (int64_t node : work.nodes) {
+        if (node != root) {
+            ++sizes[node];
+            sizes[parent[node]] += sizes[node];
+            ++consumers[parent[node]];
+        }
+    }
+
+    // Process the smaller branch first. Only logarithmically many ancestors
+    // can have an outstanding sibling across batch boundaries, even on a comb.
+    // Limit the dense up-profile storage of a batch to roughly 64 MiB.
+    const int64_t bytes = nPos * ((nCodeSize + 1) * sizeof(numeric_t) + sizeof(char));
+    const int64_t capacity = std::min<int64_t>(std::min<int64_t>(total, 1024),
+                                               std::max<int64_t>(1, (64 << 20) / bytes));
+    double *gpuRows = nullptr;
+#if USE_CUDA
+    std::unique_ptr<CudaSupport> gpuSupport;
+    std::unique_ptr<CudaQuartets> quartets;
+    std::vector<int> slots, freeSlots;
+    if (options.extension == "CUDA" && options.nBootstrap > 0) {
+        gpuSupport.reset(new CudaSupport(bootCounts.data(), nPos, options.nBootstrap, capacity));
+        // CUDA blocks keep both rate tables and the ordered terms in shared memory.
+        if (sizeof(numeric_t) == sizeof(double) && options.nCodes == 20 && transmat && !options.fastexp
+            && nCons == 0 && options.verbose <= 1 && nPos + 40 * rates.rates.size() + 1 <= 6144) {
+            const std::vector<double> catRates(rates.rates.begin(), rates.rates.end());
+            // Smaller-first traversal carries at most one unfinished sibling
+            // per bit of the subtree size across a batch boundary.
+            const int upCapacity = capacity + 8 * sizeof(total);
+            slots.resize(maxnode);
+            for (int i = 1; i <= upCapacity; ++i) {
+                freeSlots.push_back(-i);
+            }
+            quartets.reset(new CudaQuartets(cudaTree(), catRates.size(), catRates.data(), rates.ratecat.data(),
+                                            options.mlAccuracy, capacity, upCapacity));
+        } else {
+            gpuRows = gpuSupport->rows();
+        }
+    }
+#endif
+
+    std::vector<std::unique_ptr<Profile>> up(maxnode);
+    std::vector<int64_t> stack, nodes;
+    for (int i = 0; i < child[root].nChild; ++i) {
+        const int64_t node = child[root].child[i];
+        if (sizes[node]) {
+            stack.push_back(node);
+        }
+    }
+    const bool parallel = options.threadsLevel > 0 && options.threads > 1 && options.verbose <= 1;
+    while (!stack.empty()) {
+        nodes.clear();
+        std::vector<std::vector<int64_t>> levels;
+        while (!stack.empty() && (int64_t) nodes.size() < capacity) {
+            const int64_t node = stack.back();
+            stack.pop_back();
+            nodes.push_back(node);
+            if (consumers[node] == 0) {
+                continue;
+            }
+            const int64_t level = depth[parent[node]];
+            if ((int64_t) levels.size() == level) {
+                levels.emplace_back();
+            }
+            levels[level].push_back(node);
+            depth[node] = level + 1;
+            int64_t a = child[node].child[0], b = child[node].child[1];
+            if (sizes[a] < sizes[b]) {
+                std::swap(a, b);
+            }
+            stack.push_back(a);
+            if (sizes[b]) {
+                stack.push_back(b);
+            }
+        }
+        const int64_t count = nodes.size();
+#if USE_CUDA
+        if (quartets) {
+            CudaQuartet *jobs = quartets->jobs();
+            auto describe = [&](int64_t node, CudaQuartet &q) {
+                int64_t ids[4];
+                setupABCD(node, nullptr, nullptr, ids, true);
+                for (int j = 0; j < 4; ++j) {
+                    q.node[j] = ids[j];
+                    q.length[j] = branchlength[ids[j]];
+                }
+                if (parent[node] != root) {
+                    q.node[3] = slots[parent[node]];
+                }
+                q.length[4] = branchlength[node];
+            };
+            for (const auto &level : levels) {
+                for (size_t j = 0; j < level.size(); ++j) {
+                    const int64_t node = level[j];
+                    describe(node, jobs[j]);
+                    slots[node] = jobs[j].node[0] = freeSlots.back();
+                    freeSlots.pop_back();
+                }
+                quartets->prepareUp(level.size());
+            }
+            for (int64_t i = 0; i < count; ++i) {
+                describe(nodes[i], jobs[i]);
+            }
+            const int *votes = quartets->testSplits(count, *gpuSupport);
+            for (int64_t i = 0; i < count; ++i) {
+                recordSplitML(splitcount, jobs[i].loglk, nullptr);
+                support[nodes[i]] = votes[i] / (double) options.nBootstrap;
+            }
+        } else
+#endif
+        {
+            #pragma omp parallel if(parallel)
+            {
+                // Every parent profile becomes read-only at the barrier after its
+                // level. The expensive quartet searches then form one flat batch.
+                for (const auto &level : levels) {
+                    #pragma omp for schedule(static)
+                    for (int64_t i = 0; i < (int64_t) level.size(); ++i) {
+                        const int64_t node = level[i];
+                        Profile *q[4];
+                        int64_t ids[4];
+                        setupABCD(node, q, up.data(), ids, true);
+                        up[node] = make_unique2<Profile>(nPos, nCons);
+                        posteriorProfile(*up[node], *q[2], *q[3], branchlength[ids[2]], branchlength[ids[3]]);
+                    }
+                }
+
+                SplitCount local = {};
+                auto &scratch = mlScratch().sites;
+                const int64_t stride = 3 + 3 * nPos;
+                if (!gpuRows) {
+                    scratch.resize(stride);
+                }
+                #pragma omp for schedule(dynamic, 1) nowait
+                for (int64_t i = 0; i < count; ++i) {
+                    const int64_t node = nodes[i];
+                    double *row = gpuRows ? gpuRows + i * stride : scratch.data();
+                    testSplitML(node, local, up.data(), row, row + 3);
+                    if (options.nBootstrap > 0 && !gpuRows) {
+                        support[node] = SHSupport(bootCounts.data(), row, row + 3);
+                    }
+                }
+                mergeSplitCounts(splitcount, local);
+            }
+#if USE_CUDA
+            if (gpuSupport) {
+                const int *votes = gpuSupport->evaluate(count);
+                for (int64_t i = 0; i < count; ++i) {
+                    support[nodes[i]] = votes[i] / (double) options.nBootstrap;
                 }
             }
+#endif
         }
-        iDoneT++;
-
-        Profile *profiles4[4];
-        int64_t nodeABCD[4];
-        setupABCD(node, /*OUT*/profiles4, /*IN/OUT*/upProfiles, /*OUT*/nodeABCD, /*useML*/true);
-        double loglk[3];
-        double len[5];
-        for (int i = 0; i < 4; i++) {
-            len[i] = branchlength[nodeABCD[i]];
-        }
-        len[4] = branchlength[node];
-        double lenABvsCD[5] = {len[LEN_A], len[LEN_B], len[LEN_C], len[LEN_D], len[LEN_I]};
-        double lenACvsBD[5] = {len[LEN_A], len[LEN_C], len[LEN_B], len[LEN_D], len[LEN_I]};   /* Swap B & C */
-        double lenADvsBC[5] = {len[LEN_A], len[LEN_D], len[LEN_C], len[LEN_B], len[LEN_I]};   /* Swap B & D */
-
-        auto scoreAB = [&]() {
-            /* Lengths are already optimized for ABvsCD */
-            loglk[ABvsCD] = MLQuartetLogLk(*profiles4[0], *profiles4[1], *profiles4[2], *profiles4[3],
-                                           lenABvsCD, &site_likelihoods[ABvsCD * nPos]);
-        };
-        auto scoreAC = [&]() {
-            loglk[ACvsBD] = MLQuartetOptimize(*profiles4[0], *profiles4[2], *profiles4[1], *profiles4[3],
-                                              lenACvsBD, /*pStarTest*/nullptr,
-                                              &site_likelihoods[ACvsBD * nPos]);
-        };
-        auto scoreAD = [&]() {
-            loglk[ADvsBC] = MLQuartetOptimize(*profiles4[0], *profiles4[3], *profiles4[2], *profiles4[1],
-                                              lenADvsBC, /*pStarTest*/nullptr,
-                                              &site_likelihoods[ADvsBC * nPos]);
-        };
-        if (!omp_in_parallel() && options.threads > 1 && options.verbose <= 1) {
-            #pragma omp parallel sections num_threads(std::min(options.threads, 3))
-            {
-                #pragma omp section
-                { scoreAB(); }
-                #pragma omp section
-                { scoreAC(); }
-                #pragma omp section
-                { scoreAD(); }
-            }
-        } else {
-            scoreAB();
-            scoreAC();
-            scoreAD();
-        }
-
-        /* do a second pass on the better alternative if it is close */
-        if (loglk[ACvsBD] > loglk[ADvsBC]) {
-            if (options.mlAccuracy > 1 || loglk[ACvsBD] > loglk[ABvsCD] - Constants::closeLogLkLimit) {
-                loglk[ACvsBD] = MLQuartetOptimize(*profiles4[0], *profiles4[2], *profiles4[1], *profiles4[3],
-                                                  lenACvsBD, /*pStarTest*/ nullptr,
-                                                  &site_likelihoods[ACvsBD * nPos]);
-            }
-        } else {
-            if (options.mlAccuracy > 1 || loglk[ADvsBC] > loglk[ABvsCD] - Constants::closeLogLkLimit) {
-                loglk[ADvsBC] = MLQuartetOptimize(*profiles4[0], *profiles4[3], *profiles4[2], *profiles4[1],
-                                                  lenADvsBC, /*pStarTest*/ nullptr,
-                                                  &site_likelihoods[ADvsBC * nPos]);
+        for (int64_t node : nodes) {
+            depth[node] = 0;
+            const int64_t p = parent[node];
+            if (--consumers[p] == 0) {
+#if USE_CUDA
+                if (quartets && p != root) {
+                    freeSlots.push_back(slots[p]);
+                }
+#endif
+                up[p].reset();
             }
         }
-
-        int choice;
-        if (loglk[ABvsCD] >= loglk[ACvsBD] && loglk[ABvsCD] >= loglk[ADvsBC]) {
-            choice = ABvsCD;
-        } else if (loglk[ACvsBD] >= loglk[ABvsCD] && loglk[ACvsBD] >= loglk[ADvsBC]) {
-            choice = ACvsBD;
-        } else {
-            choice = ADvsBC;
-        }
-        /* ignore small changes in likelihood */
-        bool badSplit = loglk[choice] > loglk[ABvsCD] + Constants::treeLogLkDelta;
-
-        /* constraint penalties, indexed by nni_t (lower is better) */
-        double p[3];
-        quartetConstraintPenalties(profiles4, /*OUT*/p);
-        bool bBadConstr = p[ABvsCD] > p[ACvsBD] + tolerance || p[ABvsCD] > p[ADvsBC] + tolerance;
-        bool violateConstraint = false;
-
-        for (int64_t iC = 0; iC < nCons; iC++) {
-            if (splitViolatesConstraint(profiles4, iC)) {
-                violateConstraint = true;
-                break;
-            }
-        }
-        splitcount.nSplits++;
-        if (violateConstraint) {
-            splitcount.nConstraintViolations++;
-        }
-        if (badSplit) {
-            splitcount.nBadSplits++;
-        }
-        if (badSplit && bBadConstr) {
-            splitcount.nBadBoth++;
-        }
-        if (badSplit) {
-            double delta = loglk[choice] - loglk[ABvsCD];
-            /* If ABvsCD is favored over the more likely NNI by constraints,
-           then this is probably a bad split because of the constraint */
-            if (p[choice] > p[ABvsCD] + tolerance) {
-                splitcount.dWorstDeltaConstrained = std::max(delta, splitcount.dWorstDeltaConstrained);
-            } else {
-                splitcount.dWorstDeltaUnconstrained = std::max(delta, splitcount.dWorstDeltaUnconstrained);
-            }
-        }
-        if (options.nBootstrap > 0) {
-            support[node] = badSplit ? 0.0 : SHSupport(col, loglk, site_likelihoods);
-        }
-
-        /* No longer needed */
-        upProfiles[nodeABCD[0]].reset();
-        upProfiles[nodeABCD[1]].reset();
-        upProfiles[nodeABCD[2]].reset();
+        progressReport.print("ML split tests for %6" PRId64 " of %6" PRId64 " internal splits",
+                             splitcount.nSplits, total);
     }
 }
 
+AbsNeighbourJoining(void)::testSplitML(int64_t node, SplitCount &splitcount, std::unique_ptr<Profile> upProfiles[],
+                                       double loglk[3], double *site_likelihoods) {
+    Profile *profiles4[4];
+    int64_t nodeABCD[4];
+    setupABCD(node, /*OUT*/profiles4, /*IN/OUT*/upProfiles, /*OUT*/nodeABCD, /*useML*/true);
+    double len[5];
+    for (int i = 0; i < 4; i++) {
+        len[i] = branchlength[nodeABCD[i]];
+    }
+    len[4] = branchlength[node];
+    double lenABvsCD[5] = {len[LEN_A], len[LEN_B], len[LEN_C], len[LEN_D], len[LEN_I]};
+    double lenACvsBD[5] = {len[LEN_A], len[LEN_C], len[LEN_B], len[LEN_D], len[LEN_I]};   /* Swap B & C */
+    double lenADvsBC[5] = {len[LEN_A], len[LEN_D], len[LEN_C], len[LEN_B], len[LEN_I]};   /* Swap B & D */
+
+    /* Lengths are already optimized for ABvsCD */
+    loglk[ABvsCD] = MLQuartetLogLk(*profiles4[0], *profiles4[1], *profiles4[2], *profiles4[3],
+                                   lenABvsCD, &site_likelihoods[ABvsCD * nPos]);
+    loglk[ACvsBD] = MLQuartetOptimize(*profiles4[0], *profiles4[2], *profiles4[1], *profiles4[3],
+                                      lenACvsBD, /*pStarTest*/nullptr,
+                                      &site_likelihoods[ACvsBD * nPos]);
+    loglk[ADvsBC] = MLQuartetOptimize(*profiles4[0], *profiles4[3], *profiles4[2], *profiles4[1],
+                                      lenADvsBC, /*pStarTest*/nullptr,
+                                      &site_likelihoods[ADvsBC * nPos]);
+
+    /* do a second pass on the better alternative if it is close */
+    if (loglk[ACvsBD] > loglk[ADvsBC]) {
+        if (options.mlAccuracy > 1 || loglk[ACvsBD] > loglk[ABvsCD] - Constants::closeLogLkLimit) {
+            loglk[ACvsBD] = MLQuartetOptimize(*profiles4[0], *profiles4[2], *profiles4[1], *profiles4[3],
+                                              lenACvsBD, /*pStarTest*/ nullptr,
+                                              &site_likelihoods[ACvsBD * nPos]);
+        }
+    } else {
+        if (options.mlAccuracy > 1 || loglk[ADvsBC] > loglk[ABvsCD] - Constants::closeLogLkLimit) {
+            loglk[ADvsBC] = MLQuartetOptimize(*profiles4[0], *profiles4[3], *profiles4[2], *profiles4[1],
+                                              lenADvsBC, /*pStarTest*/ nullptr,
+                                              &site_likelihoods[ADvsBC * nPos]);
+        }
+    }
+
+    recordSplitML(splitcount, loglk, profiles4);
+}
+
+AbsNeighbourJoining(void)::recordSplitML(SplitCount &splitcount, const double loglk[3], Profile *profiles4[4]) {
+    const double tolerance = 1e-6;
+    int choice;
+    if (loglk[ABvsCD] >= loglk[ACvsBD] && loglk[ABvsCD] >= loglk[ADvsBC]) {
+        choice = ABvsCD;
+    } else if (loglk[ACvsBD] >= loglk[ABvsCD] && loglk[ACvsBD] >= loglk[ADvsBC]) {
+        choice = ACvsBD;
+    } else {
+        choice = ADvsBC;
+    }
+    /* ignore small changes in likelihood */
+    bool badSplit = loglk[choice] > loglk[ABvsCD] + Constants::treeLogLkDelta;
+
+    /* constraint penalties, indexed by nni_t (lower is better) */
+    double p[3] = {};
+    if (nCons) {
+        quartetConstraintPenalties(profiles4, p);
+    }
+    bool bBadConstr = p[ABvsCD] > p[ACvsBD] + tolerance || p[ABvsCD] > p[ADvsBC] + tolerance;
+    bool violateConstraint = false;
+
+    for (int64_t iC = 0; iC < nCons; iC++) {
+        if (splitViolatesConstraint(profiles4, iC)) {
+            violateConstraint = true;
+            break;
+        }
+    }
+    splitcount.nSplits++;
+    if (violateConstraint) {
+        splitcount.nConstraintViolations++;
+    }
+    if (badSplit) {
+        splitcount.nBadSplits++;
+    }
+    if (badSplit && bBadConstr) {
+        splitcount.nBadBoth++;
+    }
+    if (badSplit) {
+        double delta = loglk[choice] - loglk[ABvsCD];
+        /* If ABvsCD is favored over the more likely NNI by constraints,
+       then this is probably a bad split because of the constraint */
+        if (p[choice] > p[ABvsCD] + tolerance) {
+            splitcount.dWorstDeltaConstrained = std::max(delta, splitcount.dWorstDeltaConstrained);
+        } else {
+            splitcount.dWorstDeltaUnconstrained = std::max(delta, splitcount.dWorstDeltaUnconstrained);
+        }
+    }
+}
 
 AbsNeighbourJoining(void)::initNNIStats(std::vector<NNIStats> &stats) {
     stats.resize(maxnode);
@@ -7125,166 +7479,17 @@ AbsNeighbourJoining(void)::initNNIStats(std::vector<NNIStats> &stats) {
 AbsNeighbourJoining(template<typename Function, typename Data> double)::
 onedimenmin(double xmin, double xguess, double xmax, Function f, Data &data, double ftol, double atol, double &fx,
             double &f2x) {
-    double optx, ax, bx, cx, fa, fb, fc;
-
-    /* first attempt to bracketize minimum */
-    if (xguess == xmin) {
-        ax = xmin;
-        bx = 2.0 * xguess;
-        cx = 10.0 * xguess;
-    } else if (xguess <= 2.0 * xmin) {
-        ax = xmin;
-        bx = xguess;
-        cx = 5.0 * xguess;
-    } else {
-        ax = 0.5 * xguess;
-        bx = xguess;
-        cx = 2.0 * xguess;
-    }
-    if (cx > xmax) {
-        cx = xmax;
-    }
-    if (bx >= cx) {
-        bx = 0.5 * (ax + cx);
-    }
+    const branch_search::Bracket bracket(xmin, xguess, xmax);
     if (options.verbose > 4) {
-        log << strformat("onedimenmin lo %.4f guess %.4f hi %.4f range %.4f %.4f", ax, bx, cx, xmin, xmax)
-            << std::endl;
+        log << strformat("onedimenmin lo %.4f guess %.4f hi %.4f range %.4f %.4f",
+                         bracket.ax, bracket.bx, bracket.cx, xmin, xmax) << std::endl;
     }
-    /* ideally this range includes the true minimum, i.e.,
-       fb < fa and fb < fc
-       if not, we gradually expand the boundaries until it does,
-       or we near the boundary of the allowed range and use that
-    */
-    fa = f(ax, data);
-    fb = f(bx, data);
-    fc = f(cx, data);
-    while (fa < fb && ax > xmin) {
-        ax = (ax + xmin) / 2.0;
-        if (ax < 2.0 * xmin) {    /* give up on shrinking the region */
-            ax = xmin;
-        }
-        fa = f(ax, data);
-    }
-    while (fc < fb && cx < xmax) {
-        cx = (cx + xmax) / 2.0;
-        if (cx > xmax * 0.95) {
-            cx = xmax;
-        }
-        fc = f(cx, data);
-    }
-    optx = brent(ax, bx, cx, f, data, ftol, atol, fx, f2x, fa, fb, fc);
-
+    const double optx = branch_search::minimize(xmin, bracket, xmax, f, data, ftol, atol, fx, f2x);
     if (options.verbose > 4) {
         log << strformat("onedimenmin reaches optimum f(%.4f) = %.4f f2x %.4f", optx, fx, f2x) << std::endl;
     }
-    return optx; /* return optimal x */
+    return optx;
 }
-
-/******************************************************************************/
-/* Minimization of a 1-dimensional function by Brent's method (Numerical Recipes)
- * Borrowed from Tree-Puzzle 5.1 util.c under GPL
- * Modified by M.N.P to pass in the accessory data for the optimization function,
- * to use 2x bounds around the starting guess and expand them if necessary,
- * and to use both a fractional and an absolute tolerance
- */
-
-#define ITMAX 100
-#define CGOLD 0.3819660
-#define TINY 1.0e-20
-#define ZEPS 1.0e-10
-#define SHFT(a, b, c, d) (a)=(b);(b)=(c);(c)=(d);
-#define SIGN(a, b) ((b) >= 0.0 ? fabs(a) : -fabs(a))
-
-AbsNeighbourJoining(template<typename Function, typename Data> double)::
-brent(double ax, double bx, double cx, Function f, Data &data, double ftol, double atol, double &foptx,
-      double &f2optx,
-      double fax, double fbx, double fcx) {
-    double a, b, d = 0, etemp, fu, fv, fw, fx, p, q, r, tol1, tol2, u, v, w, x, xm;
-    double xw, wv, vx;
-    double e = 0.0;
-
-    a = (ax < cx ? ax : cx);
-    b = (ax > cx ? ax : cx);
-    x = bx;
-    fx = fbx;
-    if (fax < fcx) {
-        w = ax;
-        fw = fax;
-        v = cx;
-        fv = fcx;
-    } else {
-        w = cx;
-        fw = fcx;
-        v = ax;
-        fv = fax;
-    }
-    for (int64_t iter = 1; iter <= ITMAX; iter++) {
-        xm = 0.5 * (a + b);
-        tol1 = ftol * std::fabs(x);
-        tol2 = 2.0 * (tol1 + ZEPS);
-        if (std::fabs(x - xm) <= (tol2 - 0.5 * (b - a)) || std::fabs(a - b) < atol) {
-            foptx = fx;
-            xw = x - w;
-            wv = w - v;
-            vx = v - x;
-            f2optx = 2.0 * (fv * xw + fx * wv + fw * vx) / (v * v * xw + x * x * wv + w * w * vx);
-            return x;
-        }
-        if (std::fabs(e) > tol1) {
-            r = (x - w) * (fx - fv);
-            q = (x - v) * (fx - fw);
-            p = (x - v) * q - (x - w) * r;
-            q = 2.0 * (q - r);
-            if (q > 0.0) p = -p;
-            q = std::fabs(q);
-            etemp = e;
-            e = d;
-            if (std::fabs(p) >= std::fabs(0.5 * q * etemp) || p <= q * (a - x) || p >= q * (b - x)) {
-                d = CGOLD * (e = (x >= xm ? a - x : b - x));
-            } else {
-                d = p / q;
-                u = x + d;
-                if (u - a < tol2 || b - u < tol2)
-                    d = SIGN(tol1, xm - x);
-            }
-        } else {
-            d = CGOLD * (e = (x >= xm ? a - x : b - x));
-        }
-        u = (std::fabs(d) >= tol1 ? x + d : x + SIGN(tol1, d));
-        fu = f(u, data);
-        if (fu <= fx) {
-            if (u >= x) a = x; else b = x;
-            SHFT(v, w, x, u)
-            SHFT(fv, fw, fx, fu)
-        } else {
-            if (u < x) { a = u; } else { b = u; }
-            if (fu <= fw || w == x) {
-                v = w;
-                w = u;
-                fv = fw;
-                fw = fu;
-            } else if (fu <= fv || v == x || v == w) {
-                v = u;
-                fv = fu;
-            }
-        }
-    }
-    foptx = fx;
-    xw = x - w;
-    wv = w - v;
-    vx = v - x;
-    f2optx = 2.0 * (fv * xw + fx * wv + fw * vx) / (v * v * xw + x * x * wv + w * w * vx);
-    return x;
-}
-
-#undef ITMAX
-#undef CGOLD
-#undef TINY
-#undef ZEPS
-#undef SHFT
-#undef SIGN
-
 
 /* Numerical code for the gamma distribution is modified from the PhyML 3 code
    (GNU public license) of Stephane Guindon
@@ -7302,10 +7507,10 @@ AbsNeighbourJoining(double)::lnGamma(double alpha) {
         z = x - 1;
         while (++z < 7) f *= z;
         x = z;
-        f = -(double) std::log(f);
+        f = -(double) deterministic_log(f);
     }
     z = 1 / (x * x);
-    return f + (x - 0.5) * (double) std::log(x) - x + .918938533204673
+    return f + (x - 0.5) * (double) deterministic_log(x) - x + .918938533204673
            + (((-.000595238095238 * z + .000793650793651) * z - .002777777777778) * z
               + .083333333333333) / x;
 }
@@ -7329,7 +7534,7 @@ AbsNeighbourJoining(double)::incompleteGamma(double x, double alpha, double ln_g
     if (x == 0) return (0);
     if (x < 0 || p <= 0) return (-1);
 
-    factor = (double) std::exp(p * (double) std::log(x) - x - g);
+    factor = (double) deterministic_exp(p * (double) deterministic_log(x) - x - g);
     if (x > 1 && x >= p) goto l30;
     /* (1) series expansion */
     gin = 1;
@@ -7398,4 +7603,9 @@ AbsNeighbourJoining(bool)::CompareHitsByIJ::operator()(const Besthit &hit1, cons
          < std::tie(hit2.i, hit2.j, hit2.criterion, hit2.dist, hit2.weight);
 }
 
+#if USE_CUDA
+#include "CudaJoining.tcc"
+#include "CudaLikelihood.tcc"
+#include "CudaWaves.tcc"
+#endif
 #undef AbsNeighbourJoining
