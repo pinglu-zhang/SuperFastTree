@@ -2,21 +2,6 @@
 #include "AVX512Operations.h"
 #include <cmath>
 
-#define getf(array, i) ((float*)&array)[i]
-#define getd(array, i) ((double*)&array)[i]
-
-template<>
-inline float veryfasttree::AVX512Operations<float>::mm_sum(__m128 sum) {
-    sum = _mm_hadd_ps(sum, sum);
-    return getf(sum, 0) + getf(sum, 1);
-}
-
-template<>
-inline double veryfasttree::AVX512Operations<double>::mm_sum(__m256d sum) {
-    sum = _mm256_hadd_pd(sum, sum);
-    return getd(sum, 0) + getd(sum, 2);
-}
-
 template<>
 inline void
 veryfasttree::AVX512Operations<float>::vector_multiply(float f1[], float f2[], int64_t n, float fOut[]) {
@@ -28,11 +13,13 @@ veryfasttree::AVX512Operations<float>::vector_multiply(float f1[], float f2[], i
         c = _mm512_mul_ps(a, b);
         _mm512_store_ps(fOut + i, c);
     }
-    __m128 a, b, c;
-    a = _mm_load_ps(f1 + m);
-    b = _mm_load_ps(f2 + m);
-    c = _mm_mul_ps(a, b);
-    _mm_store_ps(fOut + m, c);
+    for (; m < n; m += 4) {
+        __m128 a, b, c;
+        a = _mm_load_ps(f1 + m);
+        b = _mm_load_ps(f2 + m);
+        c = _mm_mul_ps(a, b);
+        _mm_store_ps(fOut + m, c);
+    }
 }
 
 template<>
@@ -46,201 +33,41 @@ veryfasttree::AVX512Operations<double>::vector_multiply(double f1[], double f2[]
         c = _mm512_mul_pd(a, b);
         _mm512_store_pd(fOut + i, c);
     }
-    __m256d a, b, c;
-    a = _mm256_load_pd(f1 + m);
-    b = _mm256_load_pd(f2 + m);
-    c = _mm256_mul_pd(a, b);
-    _mm256_store_pd(fOut + m, c);
-}
-
-template<>
-inline float veryfasttree::AVX512Operations<float>::vector_multiply_sum(float f1[], float f2[], int64_t n) {
-    __m512 sum = _mm512_setzero_ps();
-    int64_t m = n - (n % 16);
-    for (int64_t i = 0; i < m; i += 16) {
-        __m512 a, b, c;
-        a = _mm512_load_ps(f1 + i);
-        b = _mm512_load_ps(f2 + i);
-        c = _mm512_mul_ps(a, b);
-        sum = _mm512_add_ps(c, sum);
+    for (; m < n; m += 4) {
+        __m256d a, b, c;
+        a = _mm256_load_pd(f1 + m);
+        b = _mm256_load_pd(f2 + m);
+        c = _mm256_mul_pd(a, b);
+        _mm256_store_pd(fOut + m, c);
     }
-    __m128 a, b, c;
-    a = _mm_load_ps(f1 + m);
-    b = _mm_load_ps(f2 + m);
-    c = _mm_mul_ps(a, b);
-    if (n == 4) {
-        return mm_sum(c);
-    }
-    return mm_sum(c) + _mm512_reduce_add_ps(sum);
-}
-
-template<>
-inline double veryfasttree::AVX512Operations<double>::vector_multiply_sum(double f1[], double f2[], int64_t n) {
-    __m512d sum = _mm512_setzero_pd();
-    int64_t m = n - (n % 8);
-    for (int64_t i = 0; i < m; i += 8) {
-        __m512d a, b, c;
-        a = _mm512_load_pd(f1 + i);
-        b = _mm512_load_pd(f2 + i);
-        c = _mm512_mul_pd(a, b);
-        sum = _mm512_add_pd(c, sum);
-    }
-    __m256d a, b, c;
-    a = _mm256_load_pd(f1 + m);
-    b = _mm256_load_pd(f2 + m);
-    c = _mm256_mul_pd(a, b);
-    if (n == 4) {
-        return mm_sum(c);
-    }
-    return mm_sum(c) + _mm512_reduce_add_pd(sum);
-}
-
-template<>
-inline float
-veryfasttree::AVX512Operations<float>::vector_multiply3_sum(float f1[], float f2[], float f3[], int64_t n) {
-    __m512 sum = _mm512_setzero_ps();
-    int64_t m = n - (n % 16);
-    for (int64_t i = 0; i < m; i += 16) {
-        __m512 a1, a2, a3;
-        a1 = _mm512_load_ps(f1 + i);
-        a2 = _mm512_load_ps(f2 + i);
-        a3 = _mm512_load_ps(f3 + i);
-        sum = _mm512_add_ps(_mm512_mul_ps(_mm512_mul_ps(a1, a2), a3), sum);
-    }
-    __m128 a1, a2, a3, r;
-    a1 = _mm_load_ps(f1 + m);
-    a2 = _mm_load_ps(f2 + m);
-    a3 = _mm_load_ps(f3 + m);
-    r = _mm_mul_ps(_mm_mul_ps(a1, a2), a3);
-    if (n == 4) {
-        return mm_sum(r);
-    }
-    return mm_sum(r) + _mm512_reduce_add_ps(sum);
-}
-
-template<>
-inline double
-veryfasttree::AVX512Operations<double>::vector_multiply3_sum(double f1[], double f2[], double f3[], int64_t n) {
-    __m512d sum = _mm512_setzero_pd();
-    int64_t m = n - (n % 8);
-    for (int64_t i = 0; i < m; i += 8) {
-        __m512d a1, a2, a3;
-        a1 = _mm512_load_pd(f1 + i);
-        a2 = _mm512_load_pd(f2 + i);
-        a3 = _mm512_load_pd(f3 + i);
-        sum = _mm512_add_pd(_mm512_mul_pd(_mm512_mul_pd(a1, a2), a3), sum);
-    }
-    __m256d a1, a2, a3, r;
-    a1 = _mm256_load_pd(f1 + m);
-    a2 = _mm256_load_pd(f2 + m);
-    a3 = _mm256_load_pd(f3 + m);
-    r = _mm256_mul_pd(_mm256_mul_pd(a1, a2), a3);
-    if (n == 4) {
-        return mm_sum(r);
-    }
-    return mm_sum(r) + _mm512_reduce_add_pd(sum);
-}
-
-template<>
-inline float
-veryfasttree::AVX512Operations<float>::vector_dot_product_rot(float f1[], float f2[], float fBy[], int64_t n) {
-    __m512 sum1 = _mm512_setzero_ps();
-    __m512 sum2 = _mm512_setzero_ps();
-    int64_t m = n - (n % 16);
-    for (int64_t i = 0; i < m; i += 16) {
-        __m512 a1, a2, aBy;
-        a1 = _mm512_load_ps(f1 + i);
-        a2 = _mm512_load_ps(f2 + i);
-        aBy = _mm512_load_ps(fBy + i);
-        sum1 = _mm512_add_ps(_mm512_mul_ps(a1, aBy), sum1);
-        sum2 = _mm512_add_ps(_mm512_mul_ps(a2, aBy), sum2);
-    }
-    __m128 a1, a2, aBy, r1, r2;
-    a1 = _mm_load_ps(f1 + m);
-    a2 = _mm_load_ps(f2 + m);
-    aBy = _mm_load_ps(fBy + m);
-    r1 = _mm_mul_ps(a1, aBy);
-    r2 = _mm_mul_ps(a2, aBy);
-    if (n == 4) {
-        return mm_sum(r1) * mm_sum(r2);
-    }
-    return (_mm512_reduce_add_ps(sum1) + mm_sum(r1)) * (_mm512_reduce_add_ps(sum2) + mm_sum(r2));
-}
-
-template<>
-inline double veryfasttree::AVX512Operations<double>::
-vector_dot_product_rot(double f1[], double f2[], double fBy[], int64_t n) {
-    __m512d sum1 = _mm512_setzero_pd();
-    __m512d sum2 = _mm512_setzero_pd();
-    int64_t m = n - (n % 8);
-    for (int64_t i = 0; i < m; i += 8) {
-        __m512d a1, a2, aBy;
-        a1 = _mm512_load_pd(f1 + i);
-        a2 = _mm512_load_pd(f2 + i);
-        aBy = _mm512_load_pd(fBy + i);
-        sum1 = _mm512_add_pd(_mm512_mul_pd(a1, aBy), sum1);
-        sum2 = _mm512_add_pd(_mm512_mul_pd(a2, aBy), sum2);
-    }
-    __m256d a1, a2, aBy, r1, r2;
-    a1 = _mm256_load_pd(f1 + m);
-    a2 = _mm256_load_pd(f2 + m);
-    aBy = _mm256_load_pd(fBy + m);
-    r1 = _mm256_mul_pd(a1, aBy);
-    r2 = _mm256_mul_pd(a2, aBy);
-    if (n == 4) {
-        return mm_sum(r1) * mm_sum(r2);
-    }
-    return (_mm512_reduce_add_pd(sum1) + mm_sum(r1)) * (_mm512_reduce_add_pd(sum2) + mm_sum(r2));
 }
 
 template<>
 inline void veryfasttree::AVX512Operations<float>::vector_add(float fTot[], float fAdd[], int64_t n) {
     __m512 a, b;
-    for (int64_t i = 0; i < n; i += 16) {
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
         a = _mm512_load_ps(fTot + i);
         b = _mm512_load_ps(fAdd + i);
         _mm512_store_ps(fTot + i, _mm512_add_ps(a, b));
+    }
+    for (; i < n; i += 4) {
+        _mm_store_ps(fTot + i, _mm_add_ps(_mm_load_ps(fTot + i), _mm_load_ps(fAdd + i)));
     }
 }
 
 template<>
 inline void veryfasttree::AVX512Operations<double>::vector_add(double fTot[], double fAdd[], int64_t n) {
     __m512d a, b;
-    for (int64_t i = 0; i < n; i += 8) {
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
         a = _mm512_load_pd(fTot + i);
         b = _mm512_load_pd(fAdd + i);
         _mm512_store_pd(fTot + i, _mm512_add_pd(a, b));
     }
-}
-
-template<>
-inline float veryfasttree::AVX512Operations<float>::vector_sum(float f1[], int64_t n) {
-    __m512 sum = _mm512_setzero_ps();
-    int64_t m = n - (n % 16);
-    for (int64_t i = 0; i < m; i += 16) {
-        __m512 a = _mm512_load_ps(f1 + i);
-        sum = _mm512_add_ps(a, sum);
+    for (; i < n; i += 4) {
+        _mm256_store_pd(fTot + i, _mm256_add_pd(_mm256_load_pd(fTot + i), _mm256_load_pd(fAdd + i)));
     }
-    __m128 a = _mm_load_ps(f1 + m);
-    if (n == 4) {
-        return mm_sum(a);
-    }
-    return _mm512_reduce_add_ps(sum) + mm_sum(a);
-}
-
-template<>
-inline double veryfasttree::AVX512Operations<double>::vector_sum(double f1[], int64_t n) {
-    __m512d sum = _mm512_setzero_pd();
-    int64_t m = n - (n % 8);
-    for (int64_t i = 0; i < m; i += 8) {
-        __m512d a = _mm512_load_pd(f1 + i);
-        sum = _mm512_add_pd(a, sum);
-    }
-    __m256d a = _mm256_load_pd(f1 + m);
-    if (n == 4) {
-        return mm_sum(a);
-    }
-    return _mm512_reduce_add_pd(sum) + mm_sum(a);
 }
 
 template<>
@@ -254,10 +81,12 @@ veryfasttree::AVX512Operations<float>::vector_multiply_by(float f[], float fBy, 
         b = _mm512_mul_ps(a, c);
         _mm512_store_ps(fOut + i, b);
     }
-    __m128 a, b;
-    a = _mm_load_ps(f + m);
-    b = _mm_mul_ps(a, _mm512_castps512_ps128(c));
-    _mm_store_ps(fOut + m, b);
+    for (; m < n; m += 4) {
+        __m128 a, b;
+        a = _mm_load_ps(f + m);
+        b = _mm_mul_ps(a, _mm512_castps512_ps128(c));
+        _mm_store_ps(fOut + m, b);
+    }
 }
 
 template<>
@@ -271,10 +100,12 @@ veryfasttree::AVX512Operations<double>::vector_multiply_by(double f[], double fB
         b = _mm512_mul_pd(a, c);
         _mm512_store_pd(fOut + i, b);
     }
-    __m256d a, b;
-    a = _mm256_load_pd(f + m);
-    b = _mm256_mul_pd(a, _mm512_castpd512_pd256(c));
-    _mm256_store_pd(fOut + m, b);
+    for (; m < n; m += 4) {
+        __m256d a, b;
+        a = _mm256_load_pd(f + m);
+        b = _mm256_mul_pd(a, _mm512_castpd512_pd256(c));
+        _mm256_store_pd(fOut + m, b);
+    }
 }
 
 template<>
@@ -288,10 +119,12 @@ veryfasttree::AVX512Operations<float>::vector_add_mult(float fTot[], float fAdd[
         add = _mm512_load_ps(fAdd + i);
         _mm512_store_ps(fTot + i, _mm512_add_ps(tot, _mm512_mul_ps(add, w)));
     }
-    __m128 tot, add;
-    tot = _mm_load_ps(fTot + m);
-    add = _mm_load_ps(fAdd + m);
-    _mm_store_ps(fTot + m, _mm_add_ps(tot, _mm_mul_ps(add, _mm512_castps512_ps128(w))));
+    for (; m < n; m += 4) {
+        __m128 tot, add;
+        tot = _mm_load_ps(fTot + m);
+        add = _mm_load_ps(fAdd + m);
+        _mm_store_ps(fTot + m, _mm_add_ps(tot, _mm_mul_ps(add, _mm512_castps512_ps128(w))));
+    }
 }
 
 template<>
@@ -305,10 +138,12 @@ veryfasttree::AVX512Operations<double>::vector_add_mult(double fTot[], double fA
         add = _mm512_load_pd(fAdd + i);
         _mm512_store_pd(fTot + i, _mm512_add_pd(tot, _mm512_mul_pd(add, w)));
     }
-    __m256d tot, add;
-    tot = _mm256_load_pd(fTot + m);
-    add = _mm256_load_pd(fAdd + m);
-    _mm256_store_pd(fTot + m, _mm256_add_pd(tot, _mm256_mul_pd(add, _mm512_castpd512_pd256(w))));
+    for (; m < n; m += 4) {
+        __m256d tot, add;
+        tot = _mm256_load_pd(fTot + m);
+        add = _mm256_load_pd(fAdd + m);
+        _mm256_store_pd(fTot + m, _mm256_add_pd(tot, _mm256_mul_pd(add, _mm512_castpd512_pd256(w))));
+    }
 }
 
 template<>
@@ -364,14 +199,16 @@ inline void veryfasttree::AVX512Operations<float>::fastexp(float fTot[], int64_t
             fTot[k + 6] = (float) arr[6];
             fTot[k + 7] = (float) arr[7];
         }
-        __m512d nums = _mm512_set_pd(fTot[m + 3], fTot[m + 2], fTot[m + 1], fTot[m],
-                                     fTot[m + 3], fTot[m + 2], fTot[m + 1], fTot[m]);
-        __m512d res = fastexpImpl(nums);
-        _mm512_store_pd(arr, res);
-        fTot[m] = (float) arr[0];
-        fTot[m + 1] = (float) arr[1];
-        fTot[m + 2] = (float) arr[2];
-        fTot[m + 3] = (float) arr[3];
+        for (; m < n; m += 4) {
+            __m512d nums = _mm512_set_pd(fTot[m + 3], fTot[m + 2], fTot[m + 1], fTot[m],
+                                         fTot[m + 3], fTot[m + 2], fTot[m + 1], fTot[m]);
+            __m512d res = fastexpImpl(nums);
+            _mm512_store_pd(arr, res);
+            fTot[m] = (float) arr[0];
+            fTot[m + 1] = (float) arr[1];
+            fTot[m + 2] = (float) arr[2];
+            fTot[m + 3] = (float) arr[3];
+        }
     } else {
         int64_t m = n - (n % 16);
         for (int64_t k = 0; k < m; k += 16) {
@@ -379,9 +216,11 @@ inline void veryfasttree::AVX512Operations<float>::fastexp(float fTot[], int64_t
             __m512 res = fastexpImpl(nums);
             _mm512_store_ps(&fTot[k], res);
         }
-        __m128 nums = _mm_load_ps(&fTot[m]);
-        __m128 res = fastexpImpl(nums);
-        _mm_store_ps(&fTot[m], res);
+        for (; m < n; m += 4) {
+            __m128 nums = _mm_load_ps(&fTot[m]);
+            __m128 res = fastexpImpl(nums);
+            _mm_store_ps(&fTot[m], res);
+        }
     }
 }
 
@@ -396,15 +235,17 @@ inline void veryfasttree::AVX512Operations<double>::fastexp(double fTot[], int64
             fTot[k] = (double) std::exp((float) fTot[k]);
         }
     } else if (lvl == 2) {
-        int64_t m = n - (n % 16);
+        int64_t m = n - (n % 8);
         for (int64_t k = 0; k < m; k += 8) {
             __m512d nums = _mm512_load_pd(&fTot[k]);
             __m512d res = fastexpImpl(nums);
             _mm512_store_pd(&fTot[k], res);
         }
-        __m256d nums = _mm256_load_pd(&fTot[m]);
-        __m256d res = fastexpImpl(nums);
-        _mm256_store_pd(&fTot[m], res);
+        for (; m < n; m += 4) {
+            __m256d nums = _mm256_load_pd(&fTot[m]);
+            __m256d res = fastexpImpl(nums);
+            _mm256_store_pd(&fTot[m], res);
+        }
     } else {
         int64_t m = n - (n % 16);
         alignas(ALIGNMENT) float arr[16];
@@ -433,13 +274,15 @@ inline void veryfasttree::AVX512Operations<double>::fastexp(double fTot[], int64
             fTot[k + 14] = (float) arr[14];
             fTot[k + 15] = (float) arr[15];
         }
-        __m128 nums = _mm_set_ps((float) fTot[m + 3], (float) fTot[m + 2], (float) fTot[m + 1], (float) fTot[m]);
-        __m128 res = fastexpImpl(nums);
-        _mm_store_ps(arr, res);
-        fTot[m] = (float) arr[0];
-        fTot[m + 1] = (float) arr[1];
-        fTot[m + 2] = (float) arr[2];
-        fTot[m + 3] = (float) arr[3];
+        for (; m < n; m += 4) {
+            __m128 nums = _mm_set_ps((float) fTot[m + 3], (float) fTot[m + 2], (float) fTot[m + 1], (float) fTot[m]);
+            __m128 res = fastexpImpl(nums);
+            _mm_store_ps(arr, res);
+            fTot[m] = (float) arr[0];
+            fTot[m + 1] = (float) arr[1];
+            fTot[m + 2] = (float) arr[2];
+            fTot[m + 3] = (float) arr[3];
+        }
     }
 }
 
@@ -651,6 +494,3 @@ inline __m128 veryfasttree::AVX512Operations<Precision>::fastexpImpl(__m128 x) {
 
     return _mm_mul_ps(x, _mm_castsi128_ps(u));
 }
-
-#undef getf
-#undef getd

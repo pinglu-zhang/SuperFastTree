@@ -6,7 +6,6 @@
 #include "Utils.h"
 #include "Debug.h"
 #include <string>
-#include <ctime>
 
 namespace veryfasttree {
     struct Options {
@@ -83,16 +82,16 @@ namespace veryfasttree {
         bool bUseLg = false;
         bool bUseWag = false;
         bool bUseGtrRates = false;
-        double gtrrates[6];
+        double gtrrates[6] = {1, 1, 1, 1, 1, 1};
         bool bUseGtrFreq = false;
-        double gtrfreq[4];
+        double gtrfreq[4] = {0.25, 0.25, 0.25, 0.25};
         bool bQuote = false;
 
         std::string inFileName;
         std::string outFileName;
         std::string logFileName;
         bool expert = false;
-        long seed = static_cast<long>(std::time(nullptr));
+        long seed = 314159L; // Knuth's original default stream
 
         /*Optimizations*/
         int threads = 1;
@@ -103,7 +102,7 @@ namespace veryfasttree {
         bool doublePrecision = false;
         int fastexp = 0;
         std::string extension;
-        bool diskComputing;
+        bool diskComputing = false;
         bool diskDynamicComputing = false;
         std::string diskComputingPath;
         int diskComputingLimit = -1;
@@ -115,9 +114,6 @@ namespace veryfasttree {
         double MLMinBranchLength;
         double MLMinRelBranchLength;
         double fPostTotalTolerance;
-
-        /*Debug*/
-        Debug debug;
     };
 }
 

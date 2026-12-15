@@ -1,6 +1,7 @@
 
 #include "VeryFastTree.h"
 #include "Utils.h"
+#include "Knuth.h"
 #include "Debug.h"
 #include <omp.h>
 #include "operations/BasicOperations.h"
@@ -45,28 +46,15 @@ VeryFastTree::VeryFastTree(const Options &options) : options(options) {}
 
 void VeryFastTree::settings(std::ostream &log) {
     if (options.extension == "AUTO") {
-        options.extension = "NONE";
-        #ifdef __SSE2__
+        #if defined(__AVX512F__)
+        options.extension = "AVX512";
+        #elif defined(__AVX__)
+        options.extension = "AVX2";
+        #elif defined(__SSE2__)
         options.extension = "SSE3";
+        #else
+        options.extension = "NONE";
         #endif
-        #ifdef __AVX__
-        if (options.doublePrecision) {
-            options.extension = "AVX2";
-        }
-        #endif
-    }
-
-    if (options.nCodes == 4){
-        if (options.extension == "AVX512") {
-            options.extension = "AVX2";
-        }
-        if(!options.doublePrecision && options.extension == "AVX2"){
-            options.extension = "SSE3";
-        }
-    }
-
-    if (options.threads > 1){
-        options.verbose = 1;
     }
 
     if (options.nni == 0) {
@@ -83,13 +71,6 @@ void VeryFastTree::settings(std::ostream &log) {
         }
         options.diskComputingPath += veryfasttree::randomString(6);
     }
-
-    if(options.useTopHits2nd && options.threads > 1){
-        options.useTopHits2nd = false;
-        log << "Warning: 2nd-level will be ignored because using at least 2 threads results in the best performance "
-               "without marginal reductions in tree quality";
-    }
-
 
     options.codesString = options.nCodes == 20 ? Constants::codesStringAA : Constants::codesStringNT;
 
@@ -183,11 +164,7 @@ void VeryFastTree::settings(std::ostream &log) {
         if (options.threads > 1) {
             log << " using " << "threads(" << options.threads << ") ";
             log << "level " << options.threadsLevel;
-            if (options.deterministic) {
-                log << " deterministic";
-            } else {
-                log << " NO deterministic";
-            }
+            log << " deterministic";
         }
         log << std::endl;
         log << "Alignment: " << (options.inFileName.empty() ? "standard input" : options.inFileName);
@@ -267,6 +244,7 @@ void VeryFastTree::configOpenMP() {
 void VeryFastTree::run(std::istream &in, std::ostream &out, std::ostream &log) {
     settings(log);
     configOpenMP();
+    knuth_seed(options.seed);
 
     if (options.extension == "NONE") {
         if (options.doublePrecision) {

@@ -136,38 +136,22 @@ superFastTree accepts alignments in NEXUS, Fasta, Fastq or Phylip interleaved fo
 
 Extra arguments in the *Optimizations* section:
 
-- **-threads [n]**
-Number of threads (*n*) used in the parallel execution. If this option is not set, the corresponding value will be obtained from the environment variable *OMP\_NUM\_THREADS*. This is the same approach followed by FastTree-2. If *n=1*, VeryFastTree behaves in the same way than FastTree-2 compiled without the *-DOPENMP* flag.
+- **-threads [n]** sets the worker count. If omitted, superFastTree uses *OMP_NUM_THREADS* when set and one worker otherwise. With the same input, build, precision, seed and search settings, CPU workers use a common search order and floating-point reduction order. The default bootstrap seed is 314159. Use `-seed` to select another stream.
 
-- **-threads-level [level]**
-Degree of parallelization: 
-    - If level is *0*, VeryFastTree uses the same parallelization strategy as FastTree-2 with some new parallel blocks. 
-    - If level is *1*, VeryFastTree uses parallel blocks that require additional memory for computation. 
-    - If level is *2*, VeryFastTree accelerates the rounds of ML NNIs using its tree partitioning method. 
-    - If level is *3* (default), VeryFastTree performs more computations without preserving sequential order.
-    - If level is *4*, VeryFastTree accelerates the rounds of SPR steps using its tree partitioning method (it can only be used with datasets larger than 2^(sprlength + 2)). 
+- **-threads-level [level]** controls which computations run in parallel. Level 0 parallelizes neighbor joining. Level 1 adds profile updates and split tests. Level 2 adds partitioned NNI, level 3 (default) adds branch-length optimization and tree likelihoods, and level 4 adds partitioned SPR. Each level includes all lower levels. Changing the level can change the traversal order. For a fixed level, the partition planner uses the same cuts at every thread count, including one. Slow searches that update the whole tree keep their global traversal.
 
-    Note: Each level includes the previous ones, and computation at level *2* and above is performed in a different tree traverse order, so the result may change but is still correct.
+- **-threads-mode [mode]** accepts 0 and 1 for compatibility. Both values use deterministic search.
 
-- **-threads-mode [mode]**
-Changes the mode of parallelization: 
-    - If mode is *0*, VeryFastTree uses non-deterministic parts, some inspired by FastTree-2 but improved. 
-    - If mode is *1* (default), VeryFastTree only uses deterministic parallelization.
+- **-threads-ptw [n]** sets the extra search steps beyond the fixed planning width of 64 when refining partitions. The default is 50. The planner estimates work from the number of nodes each subtree can process independently.
 
-    Since version 4.0, deterministic algorithms are at least faster than non-deterministic ones, making deterministic the preferred choice.
-
-- **-threads-ptw [n]**
-(Partitioning Tendency Window) It sets the size of the partitioning tendency window used by the tree partitioning algorithm to determine when to stop searching. The window stores the last solutions and checks if a better solution can be found. Increasing the value allows the algorithm to explore the tree deeper and potentially find better solutions. The default value is 50.
-
-- **-threads-verbose**
-To show subtrees assigned to the threads and theoretical speedup, only with verbose > 0
+- **-threads-verbose** reports independent subtrees and the theoretical speedup when verbosity is positive.
 
 - **-double-precision**
 To use double precision arithmetic. Therefore, it is equivalent to compile FastTree-2 with *-DUSE\_DOUBLE*.
 
 - **-ext [type]**
 It enables the vector extensions:
-    - **AUTO**: (default) selects AVX2 when *-double-precision* is used and SEE3 otherwise. If one extension is not available, the previous level is used.
+    - **AUTO** (default) selects the widest CPU implementation in the build, preferring AVX512, then AVX2, SSE3 and NONE.
     - **NONE**: Operations are performed with the native programming language operators. In addition, loops are unrolled with the aim of providing hints to the compiler for applying some optimization (including vectorization).
     - **SSE3**: Arithmetic operations are performed using SSE3 vector intrinsics. Each instruction operates on 128 bit registers, which could contain four 32-bit floats or two 64-bit doubles.
     - **AVX**: Arithmetic operations are performed using AVX vector intrinsics. Each instruction operates on 256 bit registers, which could contain eight 32-bit floats or four 64-bits doubles.

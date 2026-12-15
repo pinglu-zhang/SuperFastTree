@@ -16,7 +16,7 @@ void Alignment::readAlignment() {
     std::string buf;
     size_t dumpCount = 0;
     size_t dumpSz = 0;
-    bool globalDumpSec;
+    bool globalDumpSec = false;
 
     auto dump = [&](bool dumpSec) {
         globalDumpSec = dumpSec;
@@ -469,7 +469,7 @@ void Alignment::readAlignment() {
                 }
             }
         }
-        if (options.diskComputing) { disk->release(seqs[i], disk_tmp); }
+        if (options.diskComputing) { disk->release(seqs[i], disk_tmp, true); }
     }
     if (findDot) {
         log << "Warning! Found \".\" character(s). These are treated as gaps" << std::endl;

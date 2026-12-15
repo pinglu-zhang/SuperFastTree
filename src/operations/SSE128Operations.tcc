@@ -2,35 +2,6 @@
 #include "SSE128Operations.h"
 #include <cmath>
 
-#if (defined _WIN32 || defined WIN32 || defined WIN64 || defined _WIN64) //Fix windows union operator[]
-#define getf(array, i) ((float*)&array)[i]
-#define getd(array, i) ((double*)&array)[i]
-#else
-#define getf(array, i) array[i]
-#define getd(array, i) array[i]
-#endif
-
-
-template<>
-template<>
-inline float veryfasttree::SSE128Operations<float>::mm_sum(__m128 sum) {
-    #ifdef  __SSE3__
-    sum = _mm_hadd_ps(sum, sum);
-    return getf(sum, 0) + getf(sum, 1);
-    #else
-    /* stupider but faster */
-    alignas(ALIGNMENT) float f[4];
-    _mm_store_ps(f, sum);
-    return (f[0] + f[1] + f[2] + f[3]);
-    #endif
-}
-
-template<>
-template<>
-inline double veryfasttree::SSE128Operations<double>::mm_sum(__m128d sum) {
-    return getd(sum, 0) + getd(sum, 1);
-}
-
 template<>
 inline void veryfasttree::SSE128Operations<float>::
 vector_multiply(float f1[], float f2[], int64_t n, float fOut[]) {
@@ -56,94 +27,6 @@ vector_multiply(double f1[], double f2[], int64_t n, double fOut[]) {
 }
 
 template<>
-inline float veryfasttree::SSE128Operations<float>
-::vector_multiply_sum(float f1[], float f2[], int64_t n) {
-    __m128 sum = _mm_setzero_ps();
-    for (int64_t i = 0; i < n; i += 4) {
-        __m128 a, b, c;
-        a = _mm_load_ps(f1 + i);
-        b = _mm_load_ps(f2 + i);
-        c = _mm_mul_ps(a, b);
-        sum = _mm_add_ps(c, sum);
-    }
-    return mm_sum(sum);
-}
-
-template<>
-inline double veryfasttree::SSE128Operations<double>
-::vector_multiply_sum(double f1[], double f2[], int64_t n) {
-    __m128d sum = _mm_setzero_pd();
-    for (int64_t i = 0; i < n; i += 2) {
-        __m128d a, b, c;
-        a = _mm_load_pd(f1 + i);
-        b = _mm_load_pd(f2 + i);
-        c = _mm_mul_pd(a, b);
-        sum = _mm_add_pd(c, sum);
-    }
-    return mm_sum(sum);
-}
-
-template<>
-inline float veryfasttree::SSE128Operations<float>::
-vector_multiply3_sum(float f1[], float f2[], float f3[], int64_t n) {
-    __m128 sum = _mm_setzero_ps();
-    for (int64_t i = 0; i < n; i += 4) {
-        __m128 a1, a2, a3;
-        a1 = _mm_load_ps(f1 + i);
-        a2 = _mm_load_ps(f2 + i);
-        a3 = _mm_load_ps(f3 + i);
-        sum = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(a1, a2), a3), sum);
-    }
-    return mm_sum(sum);
-}
-
-template<>
-inline double veryfasttree::SSE128Operations<double>::
-vector_multiply3_sum(double f1[], double f2[], double f3[], int64_t n) {
-    __m128d sum = _mm_setzero_pd();
-    for (int64_t i = 0; i < n; i += 2) {
-        __m128d a1, a2, a3;
-        a1 = _mm_load_pd(f1 + i);
-        a2 = _mm_load_pd(f2 + i);
-        a3 = _mm_load_pd(f3 + i);
-        sum = _mm_add_pd(_mm_mul_pd(_mm_mul_pd(a1, a2), a3), sum);
-    }
-    return mm_sum(sum);
-}
-
-template<>
-inline float veryfasttree::SSE128Operations<float>::
-vector_dot_product_rot(float f1[], float f2[], float fBy[], int64_t n) {
-    __m128 sum1 = _mm_setzero_ps();
-    __m128 sum2 = _mm_setzero_ps();
-    for (int64_t i = 0; i < n; i += 4) {
-        __m128 a1, a2, aBy;
-        a1 = _mm_load_ps(f1 + i);
-        a2 = _mm_load_ps(f2 + i);
-        aBy = _mm_load_ps(fBy + i);
-        sum1 = _mm_add_ps(_mm_mul_ps(a1, aBy), sum1);
-        sum2 = _mm_add_ps(_mm_mul_ps(a2, aBy), sum2);
-    }
-    return (mm_sum(sum1) * mm_sum(sum2));
-}
-
-template<>
-inline double veryfasttree::SSE128Operations<double>::
-vector_dot_product_rot(double f1[], double f2[], double fBy[], int64_t n) {
-    __m128d sum1 = _mm_setzero_pd();
-    __m128d sum2 = _mm_setzero_pd();
-    for (int64_t i = 0; i < n; i += 2) {
-        __m128d a1, a2, aBy;
-        a1 = _mm_load_pd(f1 + i);
-        a2 = _mm_load_pd(f2 + i);
-        aBy = _mm_load_pd(fBy + i);
-        sum1 = _mm_add_pd(_mm_mul_pd(a1, aBy), sum1);
-        sum2 = _mm_add_pd(_mm_mul_pd(a2, aBy), sum2);
-    }
-    return mm_sum(sum1) * mm_sum(sum2);
-}
-
-template<>
 inline void veryfasttree::SSE128Operations<float>::vector_add(float fTot[], float fAdd[], int64_t n) {
     __m128 a, b;
     for (int64_t i = 0; i < n; i += 4) {
@@ -161,33 +44,6 @@ inline void veryfasttree::SSE128Operations<double>::vector_add(double fTot[], do
         b = _mm_load_pd(fAdd + i);
         _mm_store_pd(fTot + i, _mm_add_pd(a, b));
     }
-}
-
-template<>
-inline float veryfasttree::SSE128Operations<float>::
-vector_sum(float f1[], int64_t n) {
-    __m128 sum = _mm_setzero_ps();
-    for (int64_t i = 0; i < n; i += 4) {
-        __m128 a;
-        a = _mm_load_ps(f1 + i);
-        sum = _mm_add_ps(a, sum);
-    }
-    return (mm_sum(sum));
-}
-
-template<>
-inline double veryfasttree::SSE128Operations<double>::
-vector_sum(double f1[], int64_t n) {
-    if (n == 4) {
-        return f1[0] + f1[1] + f1[2] + f1[3];
-    }
-    __m128d sum = _mm_setzero_pd();
-    for (int64_t i = 0; i < n; i += 2) {
-        __m128d a;
-        a = _mm_load_pd(f1 + i);
-        sum = _mm_add_pd(a, sum);
-    }
-    return mm_sum(sum);
 }
 
 template<>
@@ -443,6 +299,3 @@ inline __m128d veryfasttree::SSE128Operations<Precision>::fastexpImpl(__m128d x)
 
     return _mm_mul_pd(x, _mm_castsi128_pd(u));
 }
-
-#undef getf
-#undef getd

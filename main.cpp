@@ -50,7 +50,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << padd << "[-quiet | -nopr]" << std::endl;
     description << padd << "[-nni 10] [-spr 2] [-noml | -mllen | -mlnni 10]" << std::endl;
     description << padd << "[-mlacc 2] [-cat 20 | -nocat] [-gamma]" << std::endl;
-    description << padd << "[-slow | -fastest] [-2nd | -no2nd] [-slownni] [-seed 1253]" << std::endl;
+    description << padd << "[-slow | -fastest] [-2nd | -no2nd] [-slownni] [-seed 314159]" << std::endl;
     description << padd << "[-top | -notop] [-topm 1.0 [-close 0.75] [-refresh 0.8]]" << std::endl;
     description << padd << "[-gtr] [-gtrrates ac ag at cg ct gt] [-gtrfreq A C G T]" << std::endl;
     description << padd << "[ -lg | -wag | -trans transitionmatrixfile ]" << std::endl;
@@ -58,7 +58,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << padd << "[ -constraints constraintAlignment [ -constraintWeight 100.0 ] ]" << std::endl;
     description << padd << "[-log logfile]" << std::endl;
     description << padd << "[ alignment_file ]" << std::endl;
-    description << padd << "[ -threads 1 ] [ -threads-level 3 [ -threads-ptw 20 ] [-threads-verbose]" << std::endl;
+    description << padd << "[ -threads 1 ] [ -threads-level 3 [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
     description << padd << "[ -double-precision ] [ -ext AUTO ] [ -fastexp 0 ]" << std::endl;
     description << padd << "[ -disk-computing ] [ -disk-computing-path ./ ] [ -disk-dynamic-limit inf ]" << std::endl;
     description << padd << "[ -relative-progress ]" << std::endl;
@@ -256,7 +256,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
             if (!CLI::detail::lexical_cast(in[i], options.gtrfreq[i])) {
                 throw CLI::ConversionError(in[i], "-gtrfreq");
             }
-            sum += options.gtrrates[i];
+            sum += options.gtrfreq[i];
         }
         if (std::fabs(1.0 - sum) > 0.01) {
             throw CLI::ValidationError("-gtrfreq", "values do not sum to 1");
@@ -436,39 +436,26 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_option("-threads", options.threads,
                    "number of threads (n) used in the parallel execution. If this option is not set, the "
                    "corresponding value will be obtained from the environment variable OMP_NUM_THREADS. "
-                   "This is the same approach followed by FastTree-2. If n=1, superFastTree behaves in the same way "
-                   "than FastTree-2 compiled without the -DOPENMP flag")->
+                   "The thread count does not change the tree search order.")->
             type_name("n")->check(Min(1))->envname("OMP_NUM_THREADS")->group(optimizations);
 
     app.add_option("-threads-level", options.threadsLevel,
-                   "degree of parallelization. If level is 0, superFastTree uses the same parallelization strategy as "
-                   "FastTree-2 with some new parallel blocks. If level is 1, superFastTree uses parallel blocks that "
-                   "require additional memory for computation. If level is 2, superFastTree accelerates the"
-                   " rounds of ML NNIs using its tree partitioning method. If level is 3 (default), superFastTree "
-                   "performs more computations without preserving sequential order. If level is 4, superFastTree "
-                   "accelerates the rounds of SPR steps using its tree partitioning method (it can only be used with "
-                   "datasets larger than 2^(sprlength + 2)). Note: Each level includes the previous ones, and computation at "
-                   "level 2 and above is performed in a different tree traverse order, so the result may change but is "
-                   "still correct")->
+                   "parallelize NJ (0), profile updates and split tests (1), NNI (2), ML lengths and likelihoods"
+                   " (3, default), and SPR (4). Levels are cumulative. Hold this setting fixed when comparing"
+                   " thread counts, since it selects a traversal order.")->
             type_name("lvl")->check(CLI::Range(0, 4))->group(optimizations);
 
     app.add_option("-threads-mode", options.deterministic,
-                   "changes the mode of parallelization. If mode is 0, superFastTree uses non-deterministic parts, some"
-                   " inspired by FastTree-2 but improved. If mode is 1 (default), superFastTree only uses deterministic"
-                   " parallelization. Since VeryFastTree 4.0, deterministic algorithms are at least faster than "
-                   "non-deterministic ones, making deterministic the preferred choice")->
+                   "legacy parallel mode (0 or 1). Both modes now use deterministic execution.")->
             type_name("mode")->check(CLI::Range(0, 1))->group(optimizations);
 
     app.add_option("-threads-ptw", options.particioningTendencyWindow,
-                   "(Partitioning Tendency Window) It sets the size of the partitioning tendency window used by the "
-                   "tree partitioning algorithm to determine when to stop searching. The window stores the last "
-                   "solutions and checks if a better solution can be found. Increasing the value allows the algorithm "
-                   "to explore the tree deeper and potentially find better solutions. The default value is 50.")->
+                   "additional subtree refinements to examine beyond the fixed planning width (default 50).")->
                     type_name("n")
             ->check(Min(10))->group(optimizations);
 
     app.add_flag("-threads-verbose", options.threadsVerbose,
-                 "to show subtrees assigned to the threads and theoretical speedup, only with verbose > 0")->
+                 "show independent subtrees and theoretical speedup when verbose > 0")->
             group(optimizations);
 
 

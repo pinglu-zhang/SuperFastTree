@@ -35,8 +35,32 @@ namespace veryfasttree {
         int64_t nAAPosteriorRough = 0;    /* # of times use rough approximation */
         int64_t nStarTests = 0;        /* # of times we use star test to avoid testing an NNI */
 
-        void reset() {
-            (*this) = Debug();
+        void add(const Debug &other) {
+            profileOps += other.profileOps;
+            outprofileOps += other.outprofileOps;
+            seqOps += other.seqOps;
+            profileAvgOps += other.profileAvgOps;
+            nHillBetter += other.nHillBetter;
+            nCloseUsed += other.nCloseUsed;
+            nClose2Used += other.nClose2Used;
+            nRefreshTopHits += other.nRefreshTopHits;
+            nVisibleUpdate += other.nVisibleUpdate;
+            nNNI += other.nNNI;
+            nSPR += other.nSPR;
+            nML_NNI += other.nML_NNI;
+            nSuboptimalSplits += other.nSuboptimalSplits;
+            nSuboptimalConstrained += other.nSuboptimalConstrained;
+            nConstraintViolations += other.nConstraintViolations;
+            nProfileFreqAlloc += other.nProfileFreqAlloc;
+            nProfileFreqAvoid += other.nProfileFreqAvoid;
+            szAllAlloc += other.szAllAlloc;
+            mymallocUsed += other.mymallocUsed;
+            maxmallocHeap += other.maxmallocHeap;
+            nLkCompute += other.nLkCompute;
+            nPosteriorCompute += other.nPosteriorCompute;
+            nAAPosteriorExact += other.nAAPosteriorExact;
+            nAAPosteriorRough += other.nAAPosteriorRough;
+            nStarTests += other.nStarTests;
         }
     };
 

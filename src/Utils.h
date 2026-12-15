@@ -124,24 +124,8 @@ namespace veryfasttree {
     }
 
     template<typename Iter, typename Compare>
-    inline void psort(Iter first, Iter last, const Compare &comp, bool force_parallel = false) {
-        uint32_t threads = 1;
-        if (!omp_in_parallel() || force_parallel) {
-            threads = omp_get_num_threads();
-        }
-        #ifndef NDEBUG
-        static thread_local const Compare *_pcomp = nullptr;
-        _pcomp = &comp;
-        auto cmp = [](const void *a, const void *b) {
-            if ((*_pcomp)(*(typename Iter::pointer) a, *(typename Iter::pointer) b)) {
-                return -1;
-            } else {
-                return 1;
-            }
-        };
-        qsort(&(*first), std::distance(first, last), sizeof(*first), cmp);
-        return;
-        #endif
+    inline void psort(Iter first, Iter last, const Compare &comp) {
+        const uint32_t threads = omp_in_parallel() ? 1 : omp_get_max_threads();
         boost::sort::parallel_stable_sort(first, last, comp, threads);
     }
 

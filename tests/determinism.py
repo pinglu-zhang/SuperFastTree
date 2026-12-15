@@ -1,0 +1,74 @@
+"""Compare unmodified Newick bytes and Gamma summaries in an AVX512 build.
+
+Run with python3 tests/determinism.py /path/to/superFastTree [thread counts...].
+"""
+
+import hashlib
+import random
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def alignment(path, alphabet, count, length):
+    rng = random.Random(971)
+    with path.open("w") as out:
+        for i in range(count):
+            row = "".join(rng.choice(alphabet) for _ in range(length))
+            out.write(f">s{i}\n{row}\n")
+            if i % 13 == 0:
+                out.write(f">copy{i}\n{row}\n")
+
+
+def check(binary, work, threads, name, msa, flags):
+    reference = None
+    rounds = [] if "-noml" in flags else ["-mlnni", "2"]
+    for extension in ("NONE", "SSE3", "AVX2", "AVX512", "AUTO"):
+        for count in threads:
+            cmd = [binary, "-threads", str(count), "-ext", extension, "-boot", "30",
+                   "-nni", "4", *rounds, *flags, str(msa)]
+            result = subprocess.run(cmd, capture_output=True, cwd=work)
+            if result.returncode or not result.stdout.rstrip().endswith(b";"):
+                raise RuntimeError(f"{cmd}\n{result.stderr[-1500:]!r}")
+            gamma = re.findall(rb"Gamma\(\d+\) LogLk\s*=\s*([-0-9.]+)", result.stderr)
+            if "-gamma" in flags and not gamma:
+                raise AssertionError(f"missing Gamma likelihood for {cmd}")
+            counts = re.findall(rb"(?:Bad splits: |Violating constraints: )[^\r\n]+", result.stderr)
+            observed = (result.stdout, gamma, counts)
+            if reference is None:
+                reference = observed
+            if reference != observed:
+                first = next((i for i, (a, b) in enumerate(zip(reference[0], result.stdout))
+                              if a != b), min(len(reference[0]), len(result.stdout)))
+                raise AssertionError(f"{name} differs at byte {first}, {reference[1:]} vs {observed[1:]}: {cmd}")
+    print(name, hashlib.sha256(reference[0]).hexdigest(), reference[1], flush=True)
+
+
+def main():
+    binary = str(Path(sys.argv[1]).resolve())
+    threads = list(map(int, sys.argv[2:])) or [1, 3, 8]
+    threads.append(threads[-1])
+    with tempfile.TemporaryDirectory() as d:
+        work = Path(d)
+        aa, nt = work / "aa.fa", work / "nt.fa"
+        alignment(aa, "ACDEFGHIKLMNPQRSTVWY---.", 97, 51)
+        alignment(nt, "ACGTU-N.", 43, 37)
+        constraints = work / "constraints.fa"
+        constraints.write_text("".join(f">s{i}\n{i % 2}0-{int(i % 3 == 0)}\n"
+                                       for i in range(20)))
+        check(binary, work, threads, "protein", aa, ["-lg", "-gamma", "-double-precision"])
+        check(binary, work, threads, "second", aa, ["-fastest", "-2nd", "-threads-mode", "0"])
+        check(binary, work, threads, "nucleotide", nt, ["-nt", "-gamma", "-notop"])
+        check(binary, work, threads, "constraints", nt,
+              ["-nt", "-gtr", "-double-precision", "-constraints", str(constraints)])
+        check(binary, work, threads, "partitioned-spr", aa,
+              ["-threads-level", "4", "-sprlength", "1", "-bionj", "-noml"])
+        ties = work / "ties.fa"
+        ties.write_text("".join(f">t{i}\n{'A' * i}C{'A' * (15 - i)}\n" for i in range(16)))
+        check(binary, work, threads, "ties", ties, ["-nt", "-slow", "-seed", "987"])
+
+
+if __name__ == "__main__":
+    main()

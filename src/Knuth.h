@@ -4,6 +4,7 @@
 
 namespace veryfasttree {
 
+    void knuth_seed(long seed);
     double knuth_rand();
 
 }

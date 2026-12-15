@@ -68,26 +68,28 @@ AbsFastTreeImpl(void)::run() {
             std::vector<std::string> constraintSeqs;
             std::unique_ptr<DiskMemory> constraintSeqsDisk;
             NeighbourJoining <Precision, Operations> nj(options, log, progressReport, aln.seqs, aln.nPos,
-                                                        constraintSeqs, distanceMatrix, transmat, aln.disk,
+                                                        constraintSeqs, 0, distanceMatrix, transmat, aln.disk,
                                                         constraintSeqsDisk);
             nj.printDistances(aln.names, output);
         } else {
-            /* reset counters*/
-            options.debug.reset();
-
             Uniquify unique = Uniquify(aln);
             progressReport.print("Identified unique sequences");
 
             /* read constraints */
+            int64_t unConstraints = 0;
             std::vector<std::string> uniqConstraints;
             std::unique_ptr<DiskMemory> uniqConstraintsDisk;
             if (fpConstraints) {
-                Alignment constraints(options, fpConstraints, log);
+                Options constraintOptions = options;
+                constraintOptions.inFileName = options.constraintsFile;
+                constraintOptions.diskComputingPath += "-constraints";
+                Alignment constraints(constraintOptions, fpConstraints, log);
                 constraints.readAlignment();
                 if (constraints.seqs.size() < 4) {
                     log << "Warning: constraints file with less than 4 sequences ignored:" << std::endl;
                     log << strformat("alignment #%" PRId64 " in ", iAln + 1) << options.constraintsFile << std::endl;
                 } else {
+                    unConstraints = constraints.nPos;
                     alnToConstraints(uniqConstraints, uniqConstraintsDisk, constraints, unique, hashnames);
                     progressReport.print("Read the constraints");
                 }
@@ -107,11 +109,10 @@ AbsFastTreeImpl(void)::run() {
                 transmat.createGTR(options, options.gtrrates, options.gtrfreq);
             }
             NeighbourJoining <Precision, Operations> nj(options, log, progressReport, unique.uniqueSeq, aln.nPos,
-                                                        uniqConstraints, distanceMatrix, transmat, unique.disk,
+                                                        uniqConstraints, unConstraints, distanceMatrix, transmat, unique.disk,
                                                         uniqConstraintsDisk);
             int64_t nSeq = (int64_t) aln.seqs.size();
             int64_t unSeq = (int64_t) unique.uniqueSeq.size();
-            int64_t unConstraints = (int64_t) uniqConstraints.size();
 
             if (options.verbose > 2) {
                 log << strformat("read %s seqs %" PRId64 " (%" PRId64 " unique) "
@@ -422,43 +423,42 @@ AbsFastTreeImpl(void)::run() {
                 }
                 log << std::endl;
             }
-            if (options.threads > 1) {
-
-            } else if (options.verbose > 1 || !options.logFileName.empty()) {
+            if (options.verbose > 1 || !options.logFileName.empty()) {
+                const Debug stats = nj.statistics();
                 double dN2 = unSeq * (double) unSeq;
                 log << strformat("Dist/N**2: by-profile %.3f (out %.3f) by-leaf %.3f avg-prof %.3f",
-                                 options.debug.profileOps / dN2,
-                                 options.debug.outprofileOps / dN2,
-                                 options.debug.seqOps / dN2,
-                                 options.debug.profileAvgOps / dN2) << std::endl;
+                                 stats.profileOps / dN2,
+                                 stats.outprofileOps / dN2,
+                                 stats.seqOps / dN2,
+                                 stats.profileAvgOps / dN2) << std::endl;
 
-                if (options.debug.nCloseUsed > 0 || options.debug.nClose2Used > 0 ||
-                    options.debug.nRefreshTopHits > 0) {
+                if (stats.nCloseUsed > 0 || stats.nClose2Used > 0 ||
+                    stats.nRefreshTopHits > 0) {
                     log << strformat("Top hits: close neighbors %" PRId64 "/%" PRId64 " 2nd-level %" PRId64
                                      " refreshes %" PRId64,
-                                     options.debug.nCloseUsed, unSeq, options.debug.nClose2Used,
-                                     options.debug.nRefreshTopHits);
+                                     stats.nCloseUsed, unSeq, stats.nClose2Used,
+                                     stats.nRefreshTopHits);
                 }
                 if (!options.slow) {
-                    log << strformat(" Hill-climb: %" PRId64 " Update-best: %" PRId64, options.debug.nHillBetter,
-                                     options.debug.nVisibleUpdate) << std::endl;
+                    log << strformat(" Hill-climb: %" PRId64 " Update-best: %" PRId64, stats.nHillBetter,
+                                     stats.nVisibleUpdate) << std::endl;
                 }
                 if (nniToDo > 0 || options.spr > 0 || MLnniToDo > 0) {
-                    log << strformat("NNI: %" PRId64 " SPR: %" PRId64 " ML-NNI: %" PRId64, options.debug.nNNI,
-                                     options.debug.nSPR,
-                                     options.debug.nML_NNI) << std::endl;
+                    log << strformat("NNI: %" PRId64 " SPR: %" PRId64 " ML-NNI: %" PRId64, stats.nNNI,
+                                     stats.nSPR,
+                                     stats.nML_NNI) << std::endl;
                 }
                 if (MLnniToDo > 0) {
                     log << strformat("Max-lk operations: lk %" PRId64 " posterior %" PRId64,
-                                     options.debug.nLkCompute,
-                                     options.debug.nPosteriorCompute);
-                    if (options.debug.nAAPosteriorExact > 0 || options.debug.nAAPosteriorRough > 0) {
+                                     stats.nLkCompute,
+                                     stats.nPosteriorCompute);
+                    if (stats.nAAPosteriorExact > 0 || stats.nAAPosteriorRough > 0) {
                         log << strformat(" approximate-posteriors %.2f%%",
-                                         (100.0 * options.debug.nAAPosteriorRough) /
-                                         (double) (options.debug.nAAPosteriorExact + options.debug.nAAPosteriorRough));
+                                         (100.0 * stats.nAAPosteriorRough) /
+                                         (double) (stats.nAAPosteriorExact + stats.nAAPosteriorRough));
                     }
                     if (options.mlAccuracy < 2) {
-                        log << strformat(" star-only %" PRId64, options.debug.nStarTests);
+                        log << strformat(" star-only %" PRId64, stats.nStarTests);
                     }
                     log << std::endl;
                 }
@@ -477,7 +477,7 @@ AbsFastTreeImpl(void)::alnToConstraints(std::vector<std::string> &uniqConstraint
         std::swap(constraints.disk, disk);
     }
     /* look up constraints as names and map to unique-space */
-    uniqConstraints.reserve(unique.uniqueSeq.size());
+    uniqConstraints.resize(unique.uniqueSeq.size());
 
     for (int64_t i = 0; i < (int64_t) constraints.seqs.size(); i++) {
         auto &name = constraints.names[i];

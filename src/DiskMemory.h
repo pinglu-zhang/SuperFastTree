@@ -4,6 +4,7 @@
 #define VERYFASTTREE_DISKMEMORY_H
 
 #include <cstdint>
+#include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <sys/mman.h>
@@ -43,8 +44,12 @@ namespace veryfasttree {
         template<typename T>
         T *alignAllocate(T *src, size_t n, size_t alg) {
             size_t sz = n * sizeof(T) + alg;
-            void *mem = (void *) menAllocate(src, sz);
-            return (T *) std::align(alg, sizeof(T), mem, sz);
+            void *mem = (void *) menAllocate(nullptr, sz);
+            T *aligned = (T *) std::align(alg, n * sizeof(T), mem, sz);
+            if (src != nullptr) {
+                std::memcpy(aligned, src, n * sizeof(T));
+            }
+            return aligned;
         }
 
         void release();

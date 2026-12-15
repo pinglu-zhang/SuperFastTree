@@ -23,10 +23,18 @@ namespace veryfasttree {
 
         NeighbourJoining(Options &options, std::ostream &log, ProgressReport &progressReport,
                          std::vector<std::string> &seqs, int64_t nPos,
-                         std::vector<std::string> &constraintSeqs,
+                         std::vector<std::string> &constraintSeqs, int64_t nConstraints,
                          DistanceMatrix<Precision, op_t::ALIGNMENT> &distanceMatrix,
                          TransitionMatrix<Precision, op_t::ALIGNMENT> &transmat,
                          std::unique_ptr<DiskMemory> &seq_disk, std::unique_ptr<DiskMemory> &cons_disk);
+
+        Debug statistics() const {
+            Debug total;
+            for (const auto &worker : counters) {
+                total.add(worker);
+            }
+            return total;
+        }
 
         void printDistances(std::vector<std::string> &names, std::ostream &out);
 
@@ -127,6 +135,7 @@ namespace veryfasttree {
             int64_t storeLevel;
             /* alignment profile */
             numeric_t *weights;
+            size_t weightsSize = 0;
             char *codes;
             /* empty if no non-constant positions, e.g. for leaves */
             numeric_t *vectors;
@@ -227,6 +236,9 @@ namespace veryfasttree {
             int64_t q;             /* size of a 2nd-level top hits, usually sqrt(m) */
             int64_t maxnodes;
             std::vector<TopHitsList> topHitsLists; /* one per node */
+            // One candidate per active ancestor, retained in original hit-list order.
+            std::vector<ibool> seen;
+            std::vector<Besthit> candidates;
             std::vector<Hit> visible;        /* the "visible" (very best) hit for each node */
 
             /* The top-visible set is a subset, usually of size m, of the visible set --
@@ -257,6 +269,8 @@ namespace veryfasttree {
         std::ostream &log;
         Options &options;
         ProgressReport &progressReport;
+        std::vector<Debug> counters;
+        Debug &debug() { return counters[omp_get_thread_num()]; }
         /* The input */
         int64_t nSeqs;
         int64_t nPos;
@@ -300,9 +314,6 @@ namespace veryfasttree {
 
         /* auxilliary data for maximum likelihood (defaults to 1 category of rate=1.0) */
         Rates rates;
-
-        /*NNI and SPR auxilliary variables*/
-        std::vector<bool> lockedNodes;
 
         double logCorrect(double dist);
 
@@ -617,7 +628,7 @@ namespace veryfasttree {
            Note that the following routines do not handle the tophits heuristic
            and assume that out-distances are up to date.
         */
-        void setBestHit(int64_t node, int64_t nActive, Besthit &bestjoin, Besthit allhits[], bool shared = false);
+        void setBestHit(int64_t node, int64_t nActive, Besthit &bestjoin, Besthit allhits[]);
 
         void exhaustiveNJSearch(int64_t nActive, Besthit &bestjoin);
 
@@ -765,9 +776,10 @@ namespace veryfasttree {
 
         std::list<std::vector<int64_t>> parallelTraverse();
 
-        void moveUpProfile(std::unique_ptr<Profile> source[], std::unique_ptr<Profile> target[], int64_t node);
+        void forEachSubtree(const std::vector<int64_t> &subtrees,
+                            const std::function<void(int64_t, std::unique_ptr<Profile> *)> &visit);
 
-        void copyUpProfile(std::unique_ptr<Profile> source[], std::unique_ptr<Profile> target[], int64_t node);
+        void mergeSplitCounts(SplitCount &total, const SplitCount &part);
 
         void printVisualTree(int node, bool isFirst = false, const std::string &prefix = "");
 
@@ -778,14 +790,15 @@ namespace veryfasttree {
                                 const std::function<void()> &showlog);
 
         inline void traverseSPR(int64_t &iDone, int64_t iRound, int64_t nRounds, std::unique_ptr<Profile> upProfiles[],
-                                std::vector<ibool> &traversal, int64_t node, double last_tot_len);
+                                std::vector<ibool> &traversal, std::vector<ibool> &processed,
+                                int64_t node, double last_tot_len);
 
 
         inline void traverseRecomputeProfiles(int64_t node, DistanceMatrix<Precision, op_t::ALIGNMENT> &dmat);
 
         inline void traverseRecomputeMLProfiles(int64_t node);
 
-        inline double traverseTreeLogLk(int64_t node, std::vector<double> &site_likelihood, double n_site_loglk[]);
+        inline double traverseTreeLogLk(int64_t node, double *site_likelihood);
 
         inline void traverseTestSplitsML(int64_t &iDone, int64_t &iDoneT, int64_t node, SplitCount &splitcount,
                                          const std::vector<int64_t> &col, std::unique_ptr<Profile> upProfiles[],

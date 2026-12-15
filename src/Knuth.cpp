@@ -106,6 +106,10 @@ long ran_arr_cycle()
 
 /* end of code from Knuth */
 
+void veryfasttree::knuth_seed(long seed) {
+    ran_start(seed);
+}
+
 double veryfasttree::knuth_rand() {
     return(9.31322574615479e-10 * ran_arr_next()); /* multiply by 2**-30 */
 }
