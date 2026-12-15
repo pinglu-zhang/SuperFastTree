@@ -6,6 +6,7 @@
 #include "operations/CudaSupport.h"
 #include "operations/CudaQuartets.h"
 #endif
+#include <bitset>
 #include <list>
 #include <tuple>
 #include <unordered_map>
@@ -5321,7 +5322,7 @@ AbsNeighbourJoining(typename veryfasttree::NeighbourJoining<Precision, Operation
 }
 
 AbsNeighbourJoining(typename veryfasttree::NeighbourJoining<Precision, Operations>::NNI)::
-MLQuartetNNI(Profile *profiles4[4], double criteria[3], numeric_t len[5], bool bFast) {
+MLQuartetNNI(Profile *profiles4[4], double criteria[3], numeric_t len[5], bool bFast, const double votes[3]) {
     double lenABvsCD[5] = {len[LEN_A], len[LEN_B], len[LEN_C], len[LEN_D], len[LEN_I]};
     double lenACvsBD[5] = {len[LEN_A], len[LEN_C], len[LEN_B], len[LEN_D], len[LEN_I]};   /* Swap B & C */
     double lenADvsBC[5] = {len[LEN_A], len[LEN_D], len[LEN_C], len[LEN_B], len[LEN_I]};   /* Swap B & D */
@@ -5400,6 +5401,8 @@ MLQuartetNNI(Profile *profiles4[4], double criteria[3], numeric_t len[5], bool b
             }
         }
     } /* end loop over rounds */
+    // Use gap evidence only to separate near-tied topologies, after fitting lengths.
+    for (int k = 0; k < 3; ++k) criteria[k] += votes[k];
 
     if (options.verbose > 2) {
         log << strformat("Optimized quartet for %" PRId64 " rounds: ABvsCD %.5f ACvsBD %.5f ADvsBC %.5f",
@@ -5830,10 +5833,7 @@ AbsNeighbourJoining(void)::MLSiteLikelihoodsByRate(std::vector<numeric_t, typena
                                                    std::vector<double> &site_loglk) {
     PhaseTimer timer(timing.site_lk);
 #if USE_CUDA
-    if (cudaSweep(_rates, site_loglk)) {
-        recomputeMLProfiles();
-        return;
-    }
+    if (cudaSweep(_rates, site_loglk)) return;
 #endif
     site_loglk.resize(nPos * options.nRateCats);
     /* save the original rates */
@@ -5861,9 +5861,8 @@ AbsNeighbourJoining(void)::MLSiteLikelihoodsByRate(std::vector<numeric_t, typena
         }
     }
 
-    /* restore original rates and profiles */
+    // CAT assignment replaces these profiles. The Gamma output pass is terminal.
     rates = std::move(oldRates);
-    recomputeMLProfiles(work);
 }
 
 AbsNeighbourJoining(double)::MLQuartetLogLk(Profile &pA, Profile &pB, Profile &pC, Profile &pD, double branchLengths[5],
@@ -6300,7 +6299,9 @@ AbsNeighbourJoining(inline void)::traverseNNI(int64_t &iDone, int64_t iRound, in
             }
             newlength[4] = branchlength[node];
             bool bFast = options.mlAccuracy < 2 && stats[node].age > 0;
-            choice = MLQuartetNNI(profiles4, criteria, newlength, bFast);
+            double votes[3];
+            gapScores(node, nodeABCD, votes);
+            choice = MLQuartetNNI(profiles4, criteria, newlength, bFast, votes);
         } else {
             choice = chooseNNI(profiles4, criteria);
             /* invert criteria so that higher is better, as in ML case, to simplify code below */
@@ -6384,6 +6385,9 @@ AbsNeighbourJoining(int64_t)::DoNNI(int64_t iRound, int64_t nRounds, bool useML,
     /* For each node the upProfile or NULL */
     std::vector<ibool> traversal(maxnodes, false);
 
+
+    // The shared snapshot stays immutable while independent subtrees change.
+    if (useML && options.nCodes == 20 && !nCons && rates.rates.size() > 1) gapProfiles();
 
     /* Identify nodes we can skip traversing into */
     if (options.fastNNI) {
@@ -7857,6 +7861,8 @@ AbsNeighbourJoining(bool)::CompareHitsByIJ::operator()(const Besthit &hit1, cons
     return std::tie(hit1.i, hit1.j, hit1.criterion, hit1.dist, hit1.weight)
          < std::tie(hit2.i, hit2.j, hit2.criterion, hit2.dist, hit2.weight);
 }
+
+#include "MLRefinement.tcc"
 
 #if USE_CUDA
 #include "CudaJoining.tcc"

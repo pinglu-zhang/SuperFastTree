@@ -24,6 +24,7 @@ CudaModel model{};
 double rate[cats];
 int64_t category[sites];
 const double xmin = Constants::MLMinBranchLengthDouble;
+constexpr double bonus[3] = {0.025, 0.05, 0.075};
 
 void check(const char *what, int job, double cpu, double gpu) {
     if (math_detail::bits(cpu) == math_detail::bits(gpu)) return;
@@ -115,8 +116,8 @@ double quartet(const Profile &a, const Profile &b, const Profile &c, const Profi
 }
 
 void verify(int index, const Profile *p, const Lengths &l, const CudaQuartet &split,
-            const CudaQuartet &nni, const CudaQuartet &lengths, int votes, const double *counts,
-            int accuracy) {
+            const CudaQuartet &nni, const CudaQuartet &voted, const CudaQuartet &lengths,
+            int votes, const double *counts, int accuracy) {
     const Profile &a = p[0], &b = p[1], &c = p[2];
     const Profile d = posterior(c, p[3], l[2], l[3]);
     Lengths la = l, lb = {l[0], l[2], l[1], l[3], l[4]}, lc = {l[0], l[3], l[2], l[1], l[4]};
@@ -173,17 +174,48 @@ void verify(int index, const Profile *p, const Lengths &l, const CudaQuartet &sp
                 || (z > x + limit && z > y + limit)) break;
         }
     }
-    const int choice = y > x && y > z ? 1 : z > x && z > y ? 2 : 0;
-    check("NNI AB", index, x, nni.loglk[0]);
-    check("NNI AC", index, y, nni.loglk[1]);
-    check("NNI AD", index, z, nni.loglk[2]);
-    check("NNI choice", index, choice, nni.choice);
-    check("star", index, star, nni.star);
     if (star) {
         for (int j = 0; j < 4; ++j) ab[j] = l[j];
     }
-    auto &result = choice == 1 ? lb : choice == 2 ? lc : ab;
-    for (int j = 0; j < 5; ++j) check("NNI lengths", index, result[j], nni.length[j]);
+    auto verifyNNI = [&](const CudaQuartet &q) {
+        const int choice = y > x && y > z ? 1 : z > x && z > y ? 2 : 0;
+        check("NNI AB", index, x, q.loglk[0]);
+        check("NNI AC", index, y, q.loglk[1]);
+        check("NNI AD", index, z, q.loglk[2]);
+        check("NNI choice", index, choice, q.choice);
+        check("star", index, star, q.star);
+        auto &result = choice == 1 ? lb : choice == 2 ? lc : ab;
+        for (int j = 0; j < 5; ++j) check("NNI lengths", index, result[j], q.length[j]);
+    };
+    verifyNNI(nni);
+    // Gap evidence affects only the final comparison, never a star shortcut
+    // or the branch searches and pruning decisions above.
+    if (!star) {
+        x += bonus[0];
+        y += bonus[1];
+        z += bonus[2];
+    }
+    verifyNNI(voted);
+}
+
+void verifyTies(CudaQuartets &engine, int gapLeaf) {
+    // Four empty profiles make all unadjusted log likelihoods exactly zero.
+    // An exact tie between the alternate splits keeps the original split.
+    const double offsets[4][3] = {{.05, 0, 0}, {0, .05, 0}, {0, 0, .05}, {0, .05, .05}};
+    const int choices[4] = {0, 1, 2, 0};
+    auto *jobs = engine.jobs();
+    for (int i = 0; i < 4; ++i) {
+        jobs[i] = {};
+        std::fill_n(jobs[i].node, 4, gapLeaf);
+        std::fill_n(jobs[i].length, 5, 0.1);
+        std::copy_n(offsets[i], 3, jobs[i].votes);
+    }
+    engine.optimizeNNI(4);
+    for (int i = 0; i < 4; ++i) {
+        check("tied quartet star", i, false, jobs[i].star);
+        check("tied quartet choice", i, choices[i], jobs[i].choice);
+        for (int k = 0; k < 3; ++k) check("tie score", i, offsets[i][k], jobs[i].loglk[k]);
+    }
 }
 }
 
@@ -223,13 +255,15 @@ int main() {
         if (c == 20) p[0] = NAN;
         else std::copy_n(model.freq[c], 20, p.begin());
     }
+    constexpr int gapLeaf = 4 * batch;
+    codes.resize(codes.size() + sites, 20);
     CudaStream stream;
     DeviceBuffer<unsigned char> gpuCodes(codes.size());
     DeviceBuffer<CudaModel> gpuModel(1);
     stream.upload(gpuCodes.data(), codes.data(), codes.size());
     stream.upload(gpuModel.data(), &model, 1);
     stream.wait();
-    CudaTree tree{4 * batch, sites, gpuCodes.data(), nullptr, gpuModel.data()};
+    CudaTree tree{gapLeaf + 1, sites, gpuCodes.data(), nullptr, gpuModel.data()};
     CudaSupport support(counts.data(), sites, boots, batch);
     std::vector<Lengths> lengths(batch);
     for (int i = 0; i < batch; ++i) {
@@ -260,11 +294,31 @@ int main() {
         engine.optimizeNNI(batch);
         const std::vector<CudaQuartet> nni(jobs, jobs + batch);
         check("star shortcut fixture", 0, 1, nni.front().star);
+
+        // Rebuild the same C,D posterior in distinct slots using scoreCherries.
+        // Consume it in an NNI so both outputs are checked against the CPU.
+        for (int i = 0; i < batch; ++i) {
+            jobs[i] = splits[i];
+            jobs[i].node[0] = -1 - batch - i;
+            jobs[i].node[3] = 4 * i + 3;
+        }
+        engine.scoreCherries(batch);
+        for (int i = 0; i < batch; ++i) {
+            const double length = lengths[i][2] + lengths[i][3];
+            check("cherry", i, pairLog(profiles[4 * i + 2], profiles[4 * i + 3], length), jobs[i].loglk[0]);
+            jobs[i].node[3] = jobs[i].node[0];
+            jobs[i].node[0] = 4 * i;
+            std::copy_n(bonus, 3, jobs[i].votes);
+        }
+        engine.optimizeNNI(batch);
+        const std::vector<CudaQuartet> voted(jobs, jobs + batch);
         std::copy(splits.begin(), splits.end(), jobs);
         engine.optimizeLengths(batch);
         for (int i = 0; i < batch; ++i) {
-            verify(i, &profiles[4 * i], lengths[i], splits[i], nni[i], jobs[i], votes[i], counts.data(), accuracy);
+            verify(i, &profiles[4 * i], lengths[i], splits[i], nni[i], voted[i], jobs[i],
+                   votes[i], counts.data(), accuracy);
         }
+        verifyTies(engine, gapLeaf);
         std::cout << batch << " quartets matched CPU lengths, NNIs, split likelihoods and SH votes"
                   << " at accuracy " << accuracy << "\n";
     }

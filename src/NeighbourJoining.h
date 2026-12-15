@@ -119,6 +119,9 @@ namespace veryfasttree {
         /* Sets SH-like support values if nBootstrap>0 */
         void testSplitsML(SplitCount &splitcount);
 
+        // Try disjoint two-edge moves on weak protein splits before the final NNI pass.
+        void tryMLReattachments(const std::vector<NNIStats> &stats);
+
         void initNNIStats(std::vector<NNIStats> &stats);
 
         /* Recompute profiles going up from the leaves, using the provided distance matrix
@@ -739,6 +742,14 @@ namespace veryfasttree {
          */
         void recomputeProfile(std::unique_ptr<Profile> upProfiles[], int64_t node, int64_t useML);
 
+        // Bit positions mark unambiguous states in a round's Fitch reconstruction.
+        struct GapBlock {
+            uint64_t boundary, match;
+        };
+        std::vector<GapBlock> gapDown, gapUp;
+        void gapProfiles();
+        void gapScores(int64_t node, const int64_t ids[4], double votes[3]) const;
+
         // Reused only while a site-rate sweep holds the topology fixed.
         struct TreeLikelihoodWork {
             std::vector<int64_t> nodes, ready;
@@ -867,7 +878,7 @@ namespace veryfasttree {
         */
         enum NNI
         MLQuartetNNI(Profile *profiles[4], double criteria[3], /* The three potential quartet log-likelihoods */
-                     numeric_t length[5], bool bFast);
+                     numeric_t length[5], bool bFast, const double votes[3]);
 
         double MLQuartetLogLk(Profile &pA, Profile &pB, Profile &pC, Profile &pD, double branchLengths[5],
                               double siteLikelihoods[]);
@@ -899,10 +910,8 @@ namespace veryfasttree {
         /* Returns a set of nRateCategories potential rates; the caller must free it */
         void MLSiteRates(std::vector<numeric_t, typename op_t::Allocator> &rates);
 
-        /* returns site_loglk so that
-           site_loglk[nPos*iRate + j] is the log likelihood of site j with rate iRate
-           The caller must free it.
-        */
+        // Returns log likelihoods in rate-major order. Overwrites internal profiles.
+        // setMLRates rebuilds them under CAT. The final Gamma sweep needs no further profiles.
         void MLSiteLikelihoodsByRate(std::vector<numeric_t, typename op_t::Allocator> &rates,
                                      std::vector<double> &site_loglk);
 

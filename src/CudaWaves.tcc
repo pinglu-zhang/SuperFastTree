@@ -248,6 +248,10 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
                 q.length[2] = branchlength[c];
                 q.length[3] = branchlength[parent[node]];
                 q.length[4] = branchlength[node];
+                if (ml) {
+                    const int64_t ids[] = {a, b, c, parent[node]};
+                    gapScores(node, ids, q.votes);
+                }
             } else {
                 q.node[2] = slots[node];
                 q.node[3] = node;

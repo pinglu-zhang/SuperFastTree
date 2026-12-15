@@ -224,6 +224,13 @@ __global__ void prepareUp(Block block, const CudaQuartet *jobs) {
     block.posterior(q.node[0], q.node[2], q.node[3], q.length[2], q.length[3]);
 }
 
+__global__ void scoreCherries(Block block, CudaQuartet *jobs) {
+    auto &q = jobs[blockIdx.x];
+    block.posterior(q.node[0], q.node[2], q.node[3], q.length[2], q.length[3]);
+    const double score = block.pair(q.node[2], q.node[3], q.length[2] + q.length[3]);
+    if (!threadIdx.x) q.loglk[0] = score;
+}
+
 __global__ void optimizeLengths(Block block, CudaQuartet *jobs) {
     CudaQuartet &q = jobs[blockIdx.x];
     double len[3] = {q.length[0], q.length[1], q.length[2]};
@@ -308,6 +315,9 @@ __global__ void optimizeNNI(Block block, CudaQuartet *jobs) {
         }
     }
     if (threadIdx.x == 0) {
+        x += q.votes[0];
+        y += q.votes[1];
+        z += q.votes[2];
         q.star = false;
         q.loglk[0] = x;
         q.loglk[1] = y;

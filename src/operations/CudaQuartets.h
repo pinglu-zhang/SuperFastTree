@@ -13,6 +13,7 @@ struct CudaQuartet {
     double length[5], loglk[3];
     int choice;
     bool star;
+    double votes[3]; // bounded gap scores in AB, AC, AD order for NNI
 };
 
 class CudaSupport;
@@ -30,6 +31,8 @@ public:
     // Enqueue the posterior of node[2], node[3] into node[0]. Subsequent
     // operations here are ordered. Wait before using the tree elsewhere.
     void prepareUp(int count);
+    // As prepareUp, also return log P(node[2],node[3]) in loglk[0].
+    void scoreCherries(int count);
     void wait();
     // Two iterations on node[0..2]. Rebuild node[3] from the two children
     // if node[3] is an internal tree node, or leave it unchanged if negative.

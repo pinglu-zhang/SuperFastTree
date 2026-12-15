@@ -311,7 +311,13 @@ AbsFastTreeImpl(void)::run() {
                 }
 
                 if (MLnniToDo > 0) {
-                    /* This may help us converge faster, and is fast */
+                    // Fit CAT on the ME topology after a uniform-rate length pass.
+                    // Refit lengths before scoring the first swap. MLlen already fitted CAT.
+                    if (!options.MLlen && options.nCodes == 20 && options.nRateCats > 1) {
+                        nj.optimizeAllBranchLengths();
+                        nj.setMLRates();
+                        nj.logMLRates();
+                    }
                     nj.optimizeAllBranchLengths();
                     nj.logTree("ML_Lengths%" PRId64, 1, aln.names, unique);
                 }
@@ -344,7 +350,8 @@ AbsFastTreeImpl(void)::run() {
                         bConverged = true;
                     }
                     if (bConverged || iMLnni == MLnniToDo - 2) {
-                        /* last round uses high-accuracy seettings -- reset NNI stats to tone down heuristics */
+                        nj.tryMLReattachments(nni_stats);
+                        // Revisit all edges after the radius-two search.
                         nni_stats.clear();
                         nj.initNNIStats(nni_stats);
                         if (options.verbose) {

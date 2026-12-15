@@ -185,6 +185,15 @@ void CudaQuartets::wait() {
     buffers->wait();
 }
 
+void CudaQuartets::scoreCherries(int count) {
+    Storage &s = *buffers;
+    s.submit(count);
+    const int n = s.block.categories;
+    const size_t shared = std::max(40 * n, 20 * n + s.block.tree.sites + 1) * sizeof(double);
+    quartet::scoreCherries<<<count, 128, shared, s.stream>>>(s.block, s.jobs.data());
+    s.receive(count);
+}
+
 void CudaQuartets::optimizeLengths(int count) {
     Storage &s = *buffers;
     s.submit(count);
