@@ -173,6 +173,7 @@ namespace veryfasttree {
             /* Optional -- distance to each code at each position */
             numeric_t *codeDist;
             size_t codeDistSize;
+            bool codeDistDirty = false;
 
             void setCodeDistSize(size_t n);
 
@@ -198,6 +199,8 @@ namespace veryfasttree {
         struct MLScratch {
             std::vector<int64_t> rateOffsets;
             std::vector<numeric_t, typename op_t::Allocator> products;
+            std::vector<numeric_t, typename op_t::Allocator> projections;
+            std::vector<char> projected;
             // Exact branch lengths recur across neighboring quartet searches.
             // A direct-mapped table bounds the storage and avoids per-row allocations.
             enum { slots = 128 };
@@ -408,6 +411,9 @@ namespace veryfasttree {
          * The frequencies all sum to one (or that is implied by the eigen-representation)
          */
         Profile outprofile;
+        // Raw distances for BIONJ have the same lifetime as outDistances.
+        struct OutHit { numeric_t dist, weight; };
+        std::vector<OutHit> outHits;
         double totdiam;
 
         /* We sometimes use stale out-distances, so we remember what nActive was  */
@@ -549,6 +555,7 @@ namespace veryfasttree {
 
         /* expeigen[iRate*nCodes + j] = exp(length * rate iRate * eigenvalue j) */
         void expEigenRates(double length, std::vector<numeric_t, typename op_t::Allocator> &expeigenRates);
+        numeric_t *cachedEigenRates(MLScratch &work, double length);
         void fillEigenRates(double length, numeric_t *expeigenRates);
 
         /* E.g. GET_FREQ(profile,iPos,iVector)
@@ -575,6 +582,14 @@ namespace veryfasttree {
 
         // The out-profile has one dense vector per site.
         void setCodeDist(Profile &profile, int64_t site);
+
+        void prepareOutDistances(int64_t queries);
+
+        int64_t packedOffset(const Profile &profile, int64_t begin) const;
+
+        void averageSite20(numeric_t *out, const Profile &x, const Profile &y, int64_t i,
+                           int64_t jx, int64_t jy, double a, double b,
+                           DistanceMatrix<Precision, op_t::ALIGNMENT> &dmat);
 
         /* f1 can be NULL if code1 != NOCODE, and similarly for f2
            Or, if (say) weight1 was 0, then can have code1==NOCODE *and* f1==NULL

@@ -8,7 +8,7 @@
 namespace veryfasttree {
 namespace quartet {
 
-// Each topology has two posteriors, one triplet, and (for alignments
+// Each job has two posteriors, one triplet, and (for alignments
 // exceeding the shared-memory budget) one transposed array of products.
 constexpr int temporaries = 4;
 
@@ -116,56 +116,45 @@ struct Block {
             }
         }
         __syncthreads();
-        if (threadIdx.x == 0) {
+        // Each lane stops at its own prefix. All eight start with the
+        // actual running product and multiply in site order. An associative
+        // warp scan would round intermediate products differently.
+        if (threadIdx.x < 8) {
             double lk = 1.0, loglk = 0.0;
             int p = 0;
-            while (p < tree.sites) {
-                // Evaluate consecutive prefixes in the original order. Commit
-                // only through the first threshold crossing, then rescale and
-                // restart at the next site. The lookahead removes two loop
-                // branches per site when the running product stays in range.
-                if (p + 8 <= tree.sites) {
-                    double prefix[8], value = lk;
-                    unsigned crossings = 0;
-                    const unsigned low = __double2hiint(Constants::LkUnderflow) + 1;
-                    const unsigned high = __double2hiint(Constants::LkUnderflowInv) - 1;
-                    #pragma unroll
-                    for (int j = 0; j < 8; ++j) {
-                        value *= terms[p + j];
-                        prefix[j] = value;
-                        // A matching high word can end the lookahead early,
-                        // but the actual rescale always uses the full value.
-                        if (__double2hiint(value) - low > high - low) crossings |= 1u << j;
-                    }
-                    if (!crossings) {
-                        lk = value;
-                        p += 8;
-                        continue;
-                    }
-                    const int first = __ffs(crossings);
-                    #pragma unroll
-                    for (int j = 0; j < 8; ++j) {
-                        if (first == j + 1) lk = prefix[j];
-                    }
-                    p += first;
-                } else {
-                    lk *= terms[p++];
+            while (p + 8 <= tree.sites) {
+                double prefix = lk;
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    if (threadIdx.x >= j) prefix *= terms[p + j];
                 }
-                while (lk < Constants::LkUnderflow) {
-                    lk *= Constants::LkUnderflowInv;
-                    loglk -= Constants::LogLkUnderflow;
-                }
-                while (lk > Constants::LkUnderflowInv) {
-                    lk *= Constants::LkUnderflow;
-                    loglk += Constants::LogLkUnderflow;
-                }
+                const bool outside = prefix < Constants::LkUnderflow || prefix > Constants::LkUnderflowInv;
+                const int last = __ffs(__ballot_sync(0xff, outside) | 0x80) - 1;
+                lk = __shfl_sync(0xff, prefix, last);
+                p += last + 1;
+                rescale(lk, loglk);
             }
-            terms[tree.sites] = loglk + deterministic_log(lk);
+            while (p < tree.sites) {
+                lk *= terms[p++];
+                rescale(lk, loglk);
+            }
+            if (threadIdx.x == 0) terms[tree.sites] = loglk + deterministic_log(lk);
         }
         __syncthreads();
         const double result = terms[tree.sites];
         __syncthreads();
         return result;
+    }
+
+    __device__ static void rescale(double &lk, double &loglk) {
+        while (lk < Constants::LkUnderflow) {
+            lk *= Constants::LkUnderflowInv;
+            loglk -= Constants::LogLkUnderflow;
+        }
+        while (lk > Constants::LkUnderflowInv) {
+            lk *= Constants::LkUnderflow;
+            loglk += Constants::LogLkUnderflow;
+        }
     }
 
     struct Objective {
@@ -281,91 +270,53 @@ __global__ void testSplits(Block block, CudaQuartet *jobs, double *rows) {
     }
 }
 
-// One block per topology. The stream boundary between center and side
-// searches broadcasts AB's star decision without a trip to the host.
-// The same block index owns the same AB/CD posteriors in both kernels.
-struct Trials {
-    double length[3][5], lk[3];
-    unsigned active;
-    bool star;
-};
-
-__global__ void centerNNI(Block block, const CudaQuartet *jobs, Trials *states, bool first) {
-    const int job = blockIdx.x / 3, t = blockIdx.x % 3;
-    Trials &s = states[job];
-    if (!first && !(s.active & (1u << t))) return;
-    const CudaQuartet &q = jobs[job];
-    const int b = t + 1, c = t == 1 ? 1 : 2, d = t == 2 ? 1 : 3;
-    double len[5] = {q.length[0], q.length[b], q.length[c], q.length[d], q.length[4]};
-    if (!first) {
-        for (int i = 0; i < 5; ++i) len[i] = s.length[t][i];
-    }
-    const double center = block.optimizeCenter(q.node[0], q.node[b], q.node[c], q.node[d], len);
-    if (t == 0) {
-        const bool star = block.pair<true>(0, 0, Constants::MLMinBranchLengthDouble)
-                          < center - Constants::closeLogLkLimit;
-        if (star) {
-            const double left = block.pair(q.node[0], q.node[1], len[0] + len[1]);
-            const double right = block.pair(q.node[2], q.node[3], len[2] + len[3]);
-            if (threadIdx.x == 0) s.lk[0] = center + (left + right);
+// Keep all three trials with their owner for the entire search. AB is
+// always evaluated first, so a star never starts either alternate center.
+__global__ void optimizeNNI(Block block, CudaQuartet *jobs) {
+    CudaQuartet &q = jobs[blockIdx.x];
+    const int a = q.node[0], b = q.node[1], c = q.node[2], d = q.node[3];
+    const double *l = q.length;
+    double ab[5] = {l[0], l[1], l[2], l[3], l[4]};
+    double ac[5] = {l[0], l[2], l[1], l[3], l[4]};
+    double ad[5] = {l[0], l[3], l[2], l[1], l[4]};
+    double x, y = 0, z = 0;
+    bool tryAC = true, tryAD = true;
+    const double limit = Constants::closeLogLkLimit;
+    const double xmin = Constants::MLMinBranchLengthDouble;
+    for (int round = 0; round < max(2, block.accuracy); ++round) {
+        const double center = block.optimizeCenter(a, b, c, d, ab);
+        if (block.pair<true>(0, 0, xmin) < center - limit) {
+            const double left = block.pair(a, b, ab[0] + ab[1]);
+            const double right = block.pair(c, d, ab[2] + ab[3]);
+            if (threadIdx.x == 0) {
+                q.star = true;
+                q.choice = 0;
+                q.loglk[0] = center + (left + right);
+                q.loglk[1] = q.loglk[2] = -1e20;
+                q.length[4] = ab[4];
+            }
+            return;
         }
-        if (threadIdx.x == 0) s.star = star;
+        x = block.optimizeSides(a, b, c, d, ab, nullptr);
+        if (tryAC) y = block.optimizeQuartet(a, c, b, d, ac, nullptr);
+        if (tryAD) z = block.optimizeQuartet(a, d, c, b, ad, nullptr);
+        if (block.accuracy < 2) {
+            if (y < x - limit || (ac[4] <= 2 * xmin && y < x)) tryAC = false;
+            if (z < x - limit || (ad[4] <= 2 * xmin && z < x)) tryAD = false;
+            if ((!tryAC && !tryAD) || (y > x + limit && y > z + limit)
+                || (z > x + limit && z > y + limit)) break;
+        }
     }
     if (threadIdx.x == 0) {
-        for (int i = 0; i < 5; ++i) s.length[t][i] = len[i];
+        q.star = false;
+        q.loglk[0] = x;
+        q.loglk[1] = y;
+        q.loglk[2] = z;
+        q.choice = y > x && y > z ? 1 : z > x && z > y ? 2 : 0;
+        #pragma unroll
+        for (int k = 0; k < 5; ++k)
+            q.length[k] = q.choice == 1 ? ac[k] : q.choice == 2 ? ad[k] : ab[k];
     }
-}
-
-__global__ void optimizeNNI(Block block, const CudaQuartet *jobs, Trials *states, bool first) {
-    const int job = blockIdx.x / 3, t = blockIdx.x % 3;
-    Trials &s = states[job];
-    if (s.star || (!first && !(s.active & (1u << t)))) return;
-    const int *node = jobs[job].node;
-    double len[5];
-    for (int i = 0; i < 5; ++i) len[i] = s.length[t][i];
-    const double lk = block.optimizeSides(node[0], node[t + 1], node[t == 1 ? 1 : 2],
-                                          node[t == 2 ? 1 : 3], len, nullptr);
-    if (threadIdx.x == 0) {
-        s.lk[t] = lk;
-        for (int i = 0; i < 4; ++i) s.length[t][i] = len[i];
-    }
-}
-
-__global__ void selectNNI(CudaQuartet *jobs, Trials *states, int count, bool first, bool last, bool fast) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count) return;
-    Trials &s = states[i];
-    if (!first && !s.active) return;
-    CudaQuartet &q = jobs[i];
-    if (s.star) {
-        s.active = 0;
-        q.star = true;
-        q.choice = 0;
-        q.loglk[0] = s.lk[0];
-        q.loglk[1] = q.loglk[2] = -1e20;
-        q.length[4] = s.length[0][4];
-        return;
-    }
-    const double x = s.lk[0], y = s.lk[1], z = s.lk[2];
-    if (!last) {
-        unsigned active = 7;
-        if (fast) {
-            const double limit = Constants::closeLogLkLimit;
-            const double shortEdge = 2.0 * Constants::MLMinBranchLengthDouble;
-            if (y < x - limit || (s.length[1][4] <= shortEdge && y < x)) active &= ~2u;
-            if (z < x - limit || (s.length[2][4] <= shortEdge && z < x)) active &= ~4u;
-            if (active == 1 || (y > x + limit && y > z + limit)
-                || (z > x + limit && z > y + limit)) active = 0;
-        }
-        s.active = active;
-        if (active) return;
-    }
-    q.star = false;
-    q.loglk[0] = x;
-    q.loglk[1] = y;
-    q.loglk[2] = z;
-    q.choice = y > x && y > z ? 1 : z > x && z > y ? 2 : 0;
-    for (int k = 0; k < 5; ++k) q.length[k] = s.length[q.choice][k];
 }
 
 }

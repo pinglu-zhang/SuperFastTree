@@ -47,6 +47,27 @@ int main() {
         } else std::copy_n(matrix.freq[0], 20, s.freq);
     };
     CudaJoining engine(n, sites, m, matrix, leaves);
+    // A close-neighbor transfer must not overwrite the remaining seed rows.
+    const int seeds = CudaJoining::seedBatch;
+    std::vector<int> rows(active.rbegin(), active.rbegin() + seeds);
+    const auto *batch = engine.seeds(rows.data(), seeds);
+    const auto *close = engine.pairs(rows.data(), seeds, active.data(), 2 * m, true);
+    for (int r = 0; r < seeds; ++r) {
+        for (int c = 0; c < n; ++c) {
+            CudaDistance expected{};
+            for (int i = 0; i < sites; ++i) {
+                const int x = codes[rows[r]][i], y = codes[c][i];
+                if (x == gap || y == gap) continue;
+                expected.top += matrix.distance[x][y];
+                ++expected.weight;
+            }
+            if (std::memcmp(&expected, batch + r * n + c, sizeof(expected)) ||
+                (c < 2 * m && std::memcmp(&expected, close + r * 2 * m + c, sizeof(expected)))) {
+                std::cerr << "Leaf distance mismatch at row " << r << ", column " << c << '\n';
+                return 1;
+            }
+        }
+    }
     // Pair leaves and then join the internal profiles, forcing slot reuse.
     for (int step = 0; step <= n - 3; ++step) {
         const bool reset = step % 11 == 0;

@@ -91,28 +91,23 @@ const int *CudaSupport::evaluateDevice(int size) {
 
 struct CudaQuartets::Storage {
     CudaStream stream;
-    cudaEvent_t finished;
     PinnedBuffer<CudaQuartet> host, pending;
     size_t queued = 0;
     DeviceBuffer<CudaQuartet> jobs;
-    DeviceBuffer<quartet::Trials> states;
     DeviceBuffer<double> rates, workspace;
     DeviceBuffer<int64_t> categories;
     quartet::Block block;
     size_t shared;
 
     static size_t elements(int slots, size_t capacity, int sites) {
-        return (slots + 3 * quartet::temporaries * capacity) * sites * 20;
+        return (slots + quartet::temporaries * capacity) * sites * 20;
     }
 
     Storage(CudaTree tree, int n, int accuracy, int capacity, int upCapacity)
-            : host(capacity), pending(8 * capacity), jobs(capacity), states(capacity), rates(n),
+            : host(capacity), pending(8 * capacity), jobs(capacity), rates(n),
               workspace(elements(upCapacity, capacity, tree.sites)),
               categories(tree.sites),
-              block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(), false} {
-        cudaCheck(cudaEventCreateWithFlags(&finished, cudaEventBlockingSync | cudaEventDisableTiming));
-    }
-    ~Storage() { cudaEventDestroy(finished); }
+              block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(), false} {}
 
     void submit(int count) {
         stream.upload(jobs.data(), host.data(), count);
@@ -123,11 +118,7 @@ struct CudaQuartets::Storage {
     }
     void receive(int count) {
         stream.download(host.data(), jobs.data(), count);
-        // A wave includes many Brent evaluations. Sleep through them on
-        // shared hosts instead of charging a spinning thread to the CPU quota.
-        cudaCheck(cudaEventRecord(finished, stream));
-        cudaCheck(cudaEventSynchronize(finished));
-        queued = 0;
+        wait();
     }
 };
 
@@ -166,7 +157,6 @@ void CudaQuartets::setRates(int n, const double *rate, const int64_t *ratecat) {
     s.shared = std::max(40 * n, 20 * n + sites + 1) * sizeof(double);
     if (s.block.sharedProducts && cached > 48 * 1024) {
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeLengths, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
-        cudaCheck(cudaFuncSetAttribute(quartet::centerNNI, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeNNI, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::testSplits, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
     }
@@ -205,13 +195,7 @@ void CudaQuartets::optimizeLengths(int count) {
 void CudaQuartets::optimizeNNI(int count) {
     Storage &s = *buffers;
     s.submit(count);
-    const int rounds = std::max(2, s.block.accuracy);
-    for (int i = 0; i < rounds; ++i) {
-        quartet::centerNNI<<<3 * count, 128, s.shared, s.stream>>>(s.block, s.jobs.data(), s.states.data(), i == 0);
-        quartet::optimizeNNI<<<3 * count, 128, s.shared, s.stream>>>(s.block, s.jobs.data(), s.states.data(), i == 0);
-        quartet::selectNNI<<<(count + 127) / 128, 128, 0, s.stream>>>(
-                s.jobs.data(), s.states.data(), count, i == 0, i + 1 == rounds, s.block.accuracy < 2);
-    }
+    quartet::optimizeNNI<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data());
     s.receive(count);
 }
 

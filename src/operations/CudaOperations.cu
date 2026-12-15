@@ -46,26 +46,26 @@ struct Profiles {
 };
 
 // Consecutive threads visit adjacent leaves in the transposed alignment.
-__global__ void leafPairs(Profiles p, int seed, const int *rows, const int *cols,
+__global__ void leafPairs(Profiles p, const int *rows, const int *cols,
                           int n, CudaDistance *result) {
-    __shared__ double table[20][20];
+    __shared__ double table[20][21];
     for (int j = threadIdx.x; j < 400; j += blockDim.x)
         table[j / 20][j % 20] = p.model->distance[j / 20][j % 20];
+    if (threadIdx.x < 20) table[threadIdx.x][20] = 0;
     __syncthreads();
     int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= n) return;
-    int a = rows ? rows[blockIdx.y] : seed;
-    int b = cols ? cols[k] : k;
+    const int a = rows[blockIdx.y];
+    const int b = cols ? cols[k] : k;
     int count = 0;
     double sum = 0;
+    #pragma unroll 4
     for (int pos = 0; pos < p.sites; ++pos) {
-        int x = p.code(a, pos);
+        const int x = p.code(a, pos);
         if (x == gap) continue;
-        int y = p.code(b, pos);
-        if (y != gap) {
-            sum += table[x][y];
-            ++count;
-        }
+        const int y = p.code(b, pos);
+        sum += table[x][min(y, 20)];
+        count += y != gap;
     }
     result[size_t(blockIdx.y) * n + k] = {sum, double(count)};
 }
@@ -128,6 +128,8 @@ __global__ void shortPairs(Profiles p, const int *rows, const int *cols, CudaDis
         terms[threadIdx.x] = i < p.sites && a != -2 && b != -2 ? term(p, table, a, b, i) : CudaDistance{};
         __syncthreads();
         if (!threadIdx.x) {
+            // Load independent terms ahead, retaining the serial sum order.
+            #pragma unroll 8
             for (int j = 0; j < min(block, p.sites - first); ++j) {
                 sum += terms[j].top;
                 count += terms[j].weight;
@@ -209,14 +211,15 @@ struct CudaJoining::Storage {
     DeviceBuffer<int> indices, active;
     DeviceBuffer<CudaDistance> results;
     PinnedBuffer<int> ids;
-    PinnedBuffer<CudaDistance> host;
+    PinnedBuffer<CudaDistance> host, seedRows;
     Profiles profiles;
     std::vector<int> slots, free;
+    bool codeDistDirty;
 
     Storage(int n, int l, int m, int stride) :
         leaves(size_t(stride) * l), model(1), pool(size_t(n / 2 + 1) * l), out(l), distances(20 * l),
-        indices(2 * n + m), active(n), results(std::max<size_t>(2 * n, size_t(m) * 2 * m)),
-        ids(indices.size()), host(results.size()),
+        indices(2 * n + m), active(n), results(std::max<size_t>(size_t(seedBatch) * n, size_t(m) * 2 * m)),
+        ids(indices.size()), host(std::max<size_t>(2 * n, size_t(m) * 2 * m)), seedRows(size_t(seedBatch) * n),
         profiles{n, l, stride, leaves.data(), model.data(), pool.data(), out.data(), distances.data()},
         slots(2 * n, -2) {
         for (int i = 0; i < n; ++i) slots[i] = i;
@@ -232,12 +235,7 @@ struct CudaJoining::Storage {
         }
         int l = profiles.sites;
         updateOut<<<(l+31)/32, 32, 0, stream>>>(profiles, a, b, slot, n, reset ? active.data() : nullptr);
-        fillDistances<<<(20*l+block-1)/block, block, 0, stream>>>(profiles);
-    }
-    const CudaDistance *fetch(size_t count) {
-        stream.download(host.data(), results.data(), count);
-        stream.wait();
-        return host.data();
+        codeDistDirty = true;
     }
 };
 
@@ -270,23 +268,35 @@ void CudaJoining::join(int node, int a, int b, double lambda, int active, bool r
     s.update(sa, sb, slot, active, reset);
 }
 
-const CudaDistance *CudaJoining::seed(int node) {
+const CudaDistance *CudaJoining::seeds(const int *nodes, int count) {
     auto &s = *storage;
-    int n = s.profiles.leaves;
-    leafPairs<<<(n + block - 1) / block, block, 0, s.stream>>>(s.profiles, node, nullptr, nullptr, n, s.results.data());
-    return s.fetch(n);
+    const int n = s.profiles.leaves;
+    std::copy_n(nodes, count, s.ids.data());
+    s.stream.upload(s.indices.data(), s.ids.data(), count);
+    leafPairs<<<dim3((n + block - 1) / block, count), block, 0, s.stream>>>(
+        s.profiles, s.indices.data(), nullptr, n, s.results.data());
+    s.stream.download(s.seedRows.data(), s.results.data(), size_t(n) * count);
+    s.stream.wait();
+    return s.seedRows.data();
 }
 
 void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool leaf) {
     auto &s = *storage;
     int *ids = s.ids.data();
-    for (int i = 0; i < nr; ++i) ids[i] = left[i] < 0 ? -1 : s.slots[left[i]];
+    for (int i = 0; i < nr; ++i) {
+        ids[i] = left[i] < 0 ? -1 : s.slots[left[i]];
+        if (ids[i] == -1 && s.codeDistDirty) {
+            const int size = 20 * s.profiles.sites;
+            fillDistances<<<(size + block - 1) / block, block, 0, s.stream>>>(s.profiles);
+            s.codeDistDirty = false;
+        }
+    }
     for (int i = 0; i < nc; ++i) ids[nr + i] = right[i] < 0 ? -2 : s.slots[right[i]];
     s.stream.upload(s.indices.data(), ids, nr + nc);
     int *row = s.indices.data(), *col = row + nr;
     if (leaf) {
         leafPairs<<<dim3((nc + block - 1) / block, nr), block, 0, s.stream>>>(
-            s.profiles, 0, row, col, nc, s.results.data());
+            s.profiles, row, col, nc, s.results.data());
     } else if (size_t(nr) * nc >= 512) {
         const size_t count = size_t(nr) * nc;
         profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, col, nc, count, s.results.data());
