@@ -20,9 +20,7 @@ void compare(double cpu, double gpu, int node, int pos, int component) {
 }
 }
 
-int main() {
-    int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+int verify(size_t profileBytes) {
     // The third child has a deeper subtree than the second. Node numbering,
     // postorder and dependency order are all different.
     const std::vector<CudaBranch> branches = {
@@ -53,7 +51,7 @@ int main() {
         for (int i = 0; i < sites; ++i) leaf[i] = i == 0 || rng() % 3 == 0 ? 127 : rng() % 20;
         codes.push_back(leaf);
     }
-    CudaLikelihood engine(n, sites, cats, minimum, model, codes);
+    CudaLikelihood engine(n, sites, cats, minimum, model, codes, profileBytes);
     std::vector<double> output(cats * sites);
     engine.sweep(branches, rates, cats, output.data());
     int64_t category[sites];
@@ -142,4 +140,14 @@ int main() {
     }
     compare(total, engine.logLikelihood(branches, rates, cats, category), -1, -1, -1);
     std::cout << "Identical postorder site log likelihoods and CAT profiles across " << cats << " rates\n";
+    return 0;
+}
+
+int main() {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    const size_t row = sites * 20 * sizeof(double);
+    // Fourteen profile rows force a batch of three rates. Two force
+    // site tiling and split the noncontiguous transfer across both banks.
+    return verify(cats * n * row) || verify(14 * row) || verify(2 * row);
 }

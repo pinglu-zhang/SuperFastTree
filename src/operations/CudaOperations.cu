@@ -12,18 +12,21 @@ bool cudaAvailable() {
 namespace {
 constexpr int gap = 127;
 constexpr int block = 128;
+// Below 64 warps a lane per pair leaves most multiprocessors idle.
+constexpr int wideBatch = 64 * 32;
 
 struct Profiles {
-    int leaves, sites, stride;
+    int leaves, sites, stride, firstMapped;
     const unsigned char *codes;
     const CudaDistanceMatrix *model;
-    CudaSite *internal, *out;
+    CudaSite *internal, *mapped, *out;
     double *codeDist;
 
     __device__ int code(int node, int pos) const {
         return codes[size_t(pos) * stride + node];
     }
     __device__ CudaSite &at(int slot, int pos) const {
+        if (slot >= firstMapped) return mapped[size_t(slot - firstMapped) * sites + pos];
         return internal[size_t(slot - leaves) * sites + pos];
     }
     __device__ const double *get(int slot, int pos, double &weight, int &c) const {
@@ -140,52 +143,54 @@ __global__ void shortPairs(Profiles p, const int *rows, const int *cols, CudaDis
     if (!threadIdx.x) result[size_t(blockIdx.y) * gridDim.x + blockIdx.x] = {sum, count};
 }
 
-__global__ void joinProfile(Profiles p, int a, int b, int slot, double lambda) {
+// Rebuild in active-node order, with one warp sharing the profile load
+// for each site. Lanes 0..19 accumulate the amino acids, lane 20 the weight.
+__global__ void resetOut(Profiles p, int n, const int *active) {
+    const int i = blockIdx.x, k = threadIdx.x;
+    const double inv = 1.0 / n;
+    double sum = 0;
+    #pragma unroll 4
+    for (int j = 0; j < n; ++j) {
+        double w;
+        int c;
+        const double *v = p.get(active[j], i, w, c);
+        if (w > 0) sum += w * (k < 20 ? v[k] : inv);
+    }
+    __shared__ double sums[20];
+    if (k < 20) sums[k] = sum;
+    __syncwarp();
+    auto &out = p.out[i];
+    if (k == 20) out.weight = sum > 0 ? sum : 1e-20;
+    const double total = dot20(sums, p.model->total);
+    if (k < 20) out.freq[k] = total > 1e-20 ? sum * (1.0 / total) : p.model->freq[0][k];
+}
+
+// A site's two children stay live through both the join and the out-profile
+// update. Only a reset needs a separate pass over the active nodes.
+__global__ void joinProfile(Profiles p, int a, int b, int slot, double lambda, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= p.sites) return;
     double wa, wb;
     int ca, cb;
     const double *fa = p.get(a, i, wa, ca);
     const double *fb = p.get(b, i, wb, cb);
-    weightedJoin(p.at(slot, i), *p.model, ca, wa, fa, cb, wb, fb, lambda);
-}
+    auto &joined = p.at(slot, i);
+    weightedJoin(joined, *p.model, ca, wa, fa, cb, wb, fb, lambda);
+    if (!n) return;
 
-// Preserve the host node order when rebuilding, and the exact sequence of
-// subtraction, addition and renormalization between resets.
-__global__ void updateOut(Profiles p, int a, int b, int joined, int n, const int *active) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= p.sites) return;
     auto &out = p.out[i];
-    double f[20] = {};
-    double weight = 0;
-    if (active) {
-        const double inv = 1.0 / n;
-        for (int j = 0; j < n; ++j) {
-            double w;
-            int c;
-            const double *v = p.get(active[j], i, w, c);
-            if (w > 0) {
-                weight += w * inv;
-                #pragma unroll
-                for (int k = 0; k < 20; ++k) f[k] += w * v[k];
-            }
-        }
-    } else {
-        double wa, wb, wn;
-        int c;
-        const double *fa = p.get(a, i, wa, c);
-        const double *fb = p.get(b, i, wb, c);
-        const double *fn = p.get(joined, i, wn, c);
-        const double old = out.weight * (n + 1);
-        weight = (old + wn - wa - wb) / n;
-        #pragma unroll
-        for (int k = 0; k < 20; ++k) {
-            double v = out.freq[k] * old;
-            if (wa > 0) v += -wa * fa[k];
-            if (wb > 0) v += -wb * fb[k];
-            if (wn > 0) v += wn * fn[k];
-            f[k] = v;
-        }
+    const double wn = joined.weight;
+    const double *fn = joined.code == gap ? joined.freq : p.model->freq[joined.code];
+    const double old = out.weight * (n + 1);
+    const double weight = (old + wn - wa - wb) / n;
+    double f[20];
+    #pragma unroll
+    for (int k = 0; k < 20; ++k) {
+        double v = out.freq[k] * old;
+        if (wa > 0) v += -wa * fa[k];
+        if (wb > 0) v += -wb * fb[k];
+        if (wn > 0) v += wn * fn[k];
+        f[k] = v;
     }
     out.weight = weight > 0 ? weight : 1e-20;
     const double total = dot20(f, p.model->total);
@@ -206,36 +211,50 @@ struct CudaJoining::Storage {
     CudaStream stream;
     DeviceBuffer<unsigned char> leaves;
     DeviceBuffer<CudaDistanceMatrix> model;
-    DeviceBuffer<CudaSite> pool, out;
+    DeviceBuffer<CudaSite> out;
     DeviceBuffer<double> distances;
     DeviceBuffer<int> indices, active;
     DeviceBuffer<CudaDistance> results;
+    const int resident;
+    DeviceBuffer<CudaSite> pool;
+    MappedBuffer<CudaSite> overflow;
     PinnedBuffer<int> ids;
     PinnedBuffer<CudaDistance> host, seedRows;
     Profiles profiles;
-    std::vector<int> slots, free;
-    bool codeDistDirty;
+    std::vector<int> slots, free[2];
+    bool codeDistDirty = true;
 
-    Storage(int n, int l, int m, int stride) :
-        leaves(size_t(stride) * l), model(1), pool(size_t(n / 2 + 1) * l), out(l), distances(20 * l),
-        indices(2 * n + m), active(n), results(std::max<size_t>(size_t(seedBatch) * n, size_t(m) * 2 * m)),
-        ids(indices.size()), host(std::max<size_t>(2 * n, size_t(m) * 2 * m)), seedRows(size_t(seedBatch) * n),
-        profiles{n, l, stride, leaves.data(), model.data(), pool.data(), out.data(), distances.data()},
-        slots(2 * n, -2) {
-        for (int i = 0; i < n; ++i) slots[i] = i;
-        for (int i = 0; i <= n / 2; ++i) free.push_back(n + i);
+    static int residentSlots(int n, int l) {
+        size_t available, total;
+        cudaCheck(cudaMemGetInfo(&available, &total));
+        const size_t budget = std::min<size_t>(20ULL << 30, available * 3 / 4);
+        return std::min<size_t>(n / 2 + 1, budget / (size_t(l) * sizeof(CudaSite)));
     }
 
-    void update(int a, int b, int slot, int n, bool reset) {
-        if (reset) {
-            int *ptr = ids.data();
-            for (int s : slots) if (s >= 0) *ptr++ = s;
-            stream.upload(active.data(), ids.data(), n);
-            stream.wait();
-        }
-        int l = profiles.sites;
-        updateOut<<<(l+31)/32, 32, 0, stream>>>(profiles, a, b, slot, n, reset ? active.data() : nullptr);
-        codeDistDirty = true;
+    // Each live internal profile represents at least two disjoint leaves.
+    // Reserve one more slot for a join before either child can be recycled.
+    Storage(int n, int l, int m, int stride) :
+        leaves(size_t(stride) * l), model(1), out(l), distances(20 * l),
+        indices(2 * n + m), active(n), results(std::max<size_t>(size_t(seedBatch) * n, size_t(m) * 2 * m)),
+        resident(residentSlots(n, l)), pool(std::max<size_t>(1, size_t(resident) * l)),
+        overflow(size_t(n / 2 + 1 - resident) * l),
+        ids(indices.size()), host(std::max<size_t>(2 * n, size_t(m) * 2 * m)), seedRows(size_t(seedBatch) * n),
+        profiles{n, l, stride, n + resident, leaves.data(), model.data(), pool.data(),
+                 overflow.data(), out.data(), distances.data()},
+        slots(2 * n, -2) {
+        for (int i = 0; i < n; ++i) slots[i] = i;
+        // Reuse device slots before drawing from the host-mapped tail.
+        free[0].reserve(resident);
+        free[1].reserve(n / 2 + 1 - resident);
+        for (int i = n / 2; i >= 0; --i) free[i >= resident].push_back(n + i);
+    }
+
+    void reset(int n) {
+        int *ptr = ids.data();
+        for (int s : slots) if (s >= 0) *ptr++ = s;
+        stream.upload(active.data(), ids.data(), n);
+        stream.wait();
+        resetOut<<<profiles.sites, 32, 0, stream>>>(profiles, n, active.data());
     }
 };
 
@@ -249,7 +268,7 @@ CudaJoining::CudaJoining(int n, int l, int m, const CudaDistanceMatrix &matrix,
             transposed[size_t(i) * s.profiles.stride + j] = codes[j][i];
     s.stream.upload(s.leaves.data(), transposed.data(), s.leaves.size());
     s.stream.upload(s.model.data(), &matrix, 1);
-    s.update(0, 0, 0, n, true);
+    s.reset(n);
     rows.reserve(m);
     cols.reserve(n);
     colIndex.resize(2 * n, -1);
@@ -258,14 +277,17 @@ CudaJoining::~CudaJoining() = default;
 
 void CudaJoining::join(int node, int a, int b, double lambda, int active, bool reset) {
     auto &s = *storage;
-    const int sa = s.slots[a], sb = s.slots[b], slot = s.free.back();
-    s.free.pop_back();
+    auto &available = s.free[s.free[0].empty()];
+    const int sa = s.slots[a], sb = s.slots[b], slot = available.back();
+    available.pop_back();
     s.slots[node] = slot;
     s.slots[a] = s.slots[b] = -2;
-    if (sa >= s.profiles.leaves) s.free.push_back(sa);
-    if (sb >= s.profiles.leaves) s.free.push_back(sb);
-    joinProfile<<<(s.profiles.sites + 31) / 32, 32, 0, s.stream>>>(s.profiles, sa, sb, slot, lambda);
-    s.update(sa, sb, slot, active, reset);
+    if (sa >= s.profiles.leaves) s.free[sa >= s.profiles.firstMapped].push_back(sa);
+    if (sb >= s.profiles.leaves) s.free[sb >= s.profiles.firstMapped].push_back(sb);
+    joinProfile<<<(s.profiles.sites + 31) / 32, 32, 0, s.stream>>>(
+        s.profiles, sa, sb, slot, lambda, reset ? 0 : active);
+    if (reset) s.reset(active);
+    s.codeDistDirty = true;
 }
 
 const CudaDistance *CudaJoining::seeds(const int *nodes, int count) {
@@ -297,7 +319,7 @@ void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool
     if (leaf) {
         leafPairs<<<dim3((nc + block - 1) / block, nr), block, 0, s.stream>>>(
             s.profiles, row, col, nc, s.results.data());
-    } else if (size_t(nr) * nc >= 512) {
+    } else if (size_t(nr) * nc >= wideBatch) {
         const size_t count = size_t(nr) * nc;
         profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, col, nc, count, s.results.data());
     } else {

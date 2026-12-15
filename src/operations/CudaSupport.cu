@@ -90,11 +90,13 @@ const int *CudaSupport::evaluateDevice(int size) {
 }
 
 struct CudaQuartets::Storage {
+    const int upLimit;
     CudaStream stream;
     PinnedBuffer<CudaQuartet> host, pending;
     size_t queued = 0;
     DeviceBuffer<CudaQuartet> jobs;
     DeviceBuffer<double> rates, workspace;
+    MappedBuffer<double> overflow;
     DeviceBuffer<int64_t> categories;
     quartet::Block block;
     size_t shared;
@@ -103,11 +105,20 @@ struct CudaQuartets::Storage {
         return (slots + quartet::temporaries * capacity) * sites * 20;
     }
 
-    Storage(CudaTree tree, int n, int accuracy, int capacity, int upCapacity)
-            : host(capacity), pending(8 * capacity), jobs(capacity), rates(n),
-              workspace(elements(upCapacity, capacity, tree.sites)),
+    static int residentSlots(size_t bytes, int sites) {
+        size_t available, total;
+        cudaCheck(cudaMemGetInfo(&available, &total));
+        return std::min(bytes, available / 4) / (size_t(sites) * 20 * sizeof(double));
+    }
+
+    Storage(CudaTree tree, int n, int accuracy, int capacity, int upCapacity, size_t upBytes)
+            : upLimit(residentSlots(upBytes, tree.sites)),
+              host(capacity), pending(8 * capacity), jobs(capacity), rates(n),
+              workspace(elements(std::min(upCapacity, upLimit), capacity, tree.sites)),
+              overflow(elements(std::max(0, upCapacity - upLimit), 0, tree.sites)),
               categories(tree.sites),
-              block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(), false} {}
+              block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(),
+                    false, upLimit, overflow.data()} {}
 
     void submit(int count) {
         stream.upload(jobs.data(), host.data(), count);
@@ -123,8 +134,8 @@ struct CudaQuartets::Storage {
 };
 
 CudaQuartets::CudaQuartets(CudaTree tree, int rates, const double *rate, const int64_t *ratecat,
-                           int accuracy, int capacity, int upCapacity)
-        : buffers(new Storage(tree, rates, accuracy, capacity, upCapacity)) {
+                           int accuracy, int capacity, int upCapacity, size_t upBytes)
+        : buffers(new Storage(tree, rates, accuracy, capacity, upCapacity, upBytes)) {
     setRates(rates, rate, ratecat);
 }
 
@@ -133,8 +144,11 @@ CudaQuartets::~CudaQuartets() = default;
 void CudaQuartets::reserveUp(int slots) {
     Storage &s = *buffers;
     if (slots <= s.block.upCapacity) return;
-    s.workspace.grow(Storage::elements(slots, s.host.size(), s.block.tree.sites), s.stream);
+    const int resident = std::min(slots, s.upLimit);
+    s.workspace.grow(Storage::elements(resident, s.host.size(), s.block.tree.sites), s.stream);
+    s.overflow.grow(Storage::elements(slots - resident, 0, s.block.tree.sites), s.stream);
     s.block.workspace = s.workspace.data();
+    s.block.overflow = s.overflow.data();
     s.block.upCapacity = slots;
 }
 

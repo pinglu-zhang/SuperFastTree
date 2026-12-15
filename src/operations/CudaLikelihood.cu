@@ -11,11 +11,14 @@ constexpr int block = 128;
 // across all sites. A CAT recomputation shares one 40-value table per rate.
 template<bool Sweep>
 __global__ void level(CudaTree tree, const CudaBranch *branches, const double *rates, int categories,
-                      const int64_t *ratecat, double minimum, double *rows) {
+                      const int64_t *ratecat, double minimum, double *rows, int codeStride) {
     extern __shared__ double table[];
     const CudaBranch branch = branches[blockIdx.x];
     const size_t rateOffset = size_t(blockIdx.y) * tree.leaves * tree.sites;
-    tree.vectors += rateOffset * 20;
+    if (Sweep) {
+        tree.vectors += size_t(blockIdx.y) * (tree.leaves / 2) * tree.sites * 20;
+        tree.overflow = nullptr;
+    }
     const CudaModel &m = *tree.model;
     const int width = Sweep ? (branch.third < 0 ? 60 : 80) : 40;
     for (int i = threadIdx.x; i < width * categories; i += blockDim.x) {
@@ -27,30 +30,31 @@ __global__ void level(CudaTree tree, const CudaBranch *branches, const double *r
     }
     __syncthreads();
     for (int pos = threadIdx.x; pos < tree.sites; pos += blockDim.x) {
-        const double *a = tree.get(branch.a, pos);
-        const double *b = tree.get(branch.b, pos);
+        const double *a = tree.get(branch.a, pos, codeStride);
+        const double *b = tree.get(branch.b, pos, codeStride);
         const bool gap = !a && !b;
         if (!a) a = m.freq[20];
         if (!b) b = m.freq[20];
         const double *e = table + (Sweep ? 0 : ratecat[pos] * 40);
-        double *out = tree.vectors + (size_t(branch.node - tree.leaves) * tree.sites + pos) * 20;
+        // In a sweep the parent may overwrite a child. Score first, then
+        // posterior20 consumes both input vectors before its first store.
+        const size_t offset = rateOffset + size_t(branch.order) * tree.sites + pos;
+        if (Sweep) rows[offset] = gap ? 1.0 : dot20(e + 40, a, b);
+        double *out = tree.profile(branch.node, pos);
         if (gap) out[0] = math_detail::value(0x7ff8000000000000ULL);
         else posterior20(m, a, b, e, e + 20, out);
-        if (Sweep) {
-            const size_t offset = rateOffset + size_t(branch.order) * tree.sites + pos;
-            rows[offset] = gap ? 1.0 : dot20(e + 40, a, b);
-            if (branch.third >= 0) {
-                const double *c = tree.get(branch.third, pos);
-                rows[offset + tree.sites] = gap && !c ? 1.0 :
-                    dot20(e + 60, gap ? m.freq[20] : out, c ? c : m.freq[20]);
-            }
+        if (Sweep && branch.third >= 0) {
+            const double *c = tree.get(branch.third, pos, codeStride);
+            rows[offset + tree.sites] = gap && !c ? 1.0 :
+                dot20(e + 60, gap ? m.freq[20] : out, c ? c : m.freq[20]);
         }
     }
 }
 
 // The three-way root contributes one last pair after the ordinary postorder
 // product. The host likewise does not rescale between this pair and log().
-__global__ void fold(const double *rows, int leaves, int sites, int count, bool third, double *result) {
+__global__ void fold(const double *rows, int leaves, int sites, int count, bool third,
+                     double *result, int stride) {
     const int pos = blockIdx.x * blockDim.x + threadIdx.x;
     if (pos >= sites) return;
     const double *p = rows + size_t(blockIdx.y) * leaves * sites + pos;
@@ -63,7 +67,7 @@ __global__ void fold(const double *rows, int leaves, int sites, int count, bool 
         }
     }
     if (third) product *= *p;
-    result[size_t(blockIdx.y) * sites + pos] = loglk + deterministic_log(product);
+    result[size_t(blockIdx.y) * stride + pos] = loglk + deterministic_log(product);
 }
 
 // A round can leave slightly stale posteriors after NNI swaps. Read the
@@ -78,7 +82,7 @@ __global__ void branchLogLk(CudaTree tree, const CudaBranch *branches, const dou
     __syncthreads();
     double *terms = exp + 20 * cats;
     for (int p = threadIdx.x; p < tree.sites; p += blockDim.x) {
-        const double *a = tree.get(b.a, p), *c = tree.get(b.b, p);
+        const double *a = tree.get(b.a, p, tree.sites), *c = tree.get(b.b, p, tree.sites);
         const double *gap = tree.model->freq[20];
         terms[p] = !a && !c ? 1.0 : dot20(exp + 20 * ratecat[p], a ? a : gap, c ? c : gap);
     }
@@ -105,29 +109,40 @@ __global__ void copyProfiles(CudaTree tree, const int *nodes, double *buffer) {
     const size_t stride = size_t(tree.sites) * 20;
     const size_t i = blockIdx.y * blockDim.x + threadIdx.x;
     if (i >= stride) return;
-    double &profile = tree.vectors[(nodes[blockIdx.x] - tree.leaves) * stride + i];
+    double &profile = tree.profile(nodes[blockIdx.x], 0)[i];
     double &staged = buffer[blockIdx.x * stride + i];
     if (Upload) profile = staged;
     else staged = profile;
 }
 
-int rateBatch(int n, int l, int cats) {
-    size_t available, total;
-    cudaCheck(cudaMemGetInfo(&available, &total));
-    // Reserve room for active quartet and support work alongside the sweep.
-    const size_t bytes = size_t(n) * l * 21 * sizeof(double);
-    const size_t budget = std::min<size_t>(available / 2, 22ULL << 30);
-    return int(std::min<size_t>(cats, std::max<size_t>(1, budget / bytes)));
-}
+// CAT needs random access to every downward profile. A uniform-rate sweep
+// invalidates those profiles and uses the same allocation for both its
+// live vectors and its ordered factors. Sites are independent across tiles.
+struct Layout {
+    int resident, tile, batch;
+    size_t doubles;
+    Layout(int n, int l, int cats, size_t limit) {
+        size_t available, total;
+        cudaCheck(cudaMemGetInfo(&available, &total));
+        const size_t perSite = size_t(n / 2) * 20 + n;
+        const size_t budget = std::max(perSite, std::min(limit, available * 3 / 4) / sizeof(double));
+        resident = std::min<size_t>(n, budget / (size_t(l) * 20));
+        tile = std::min<size_t>(l, budget / perSite);
+        batch = std::min<size_t>(cats, budget / (tile * perSite));
+        doubles = std::max(size_t(resident) * l * 20, size_t(batch) * tile * perSite);
+    }
+};
 }
 
 struct CudaLikelihood::Storage {
-    const int nodes, sites, batch, chunkSize;
+    const int nodes, sites, chunkSize;
+    const Layout layout;
     CudaStream stream;
     DeviceBuffer<unsigned char> codes;
     DeviceBuffer<CudaModel> model;
     DeviceBuffer<CudaBranch> branches;
-    DeviceBuffer<double> vectors, rows, categories, output;
+    DeviceBuffer<double> vectors, scores, categories, output;
+    MappedBuffer<double> overflow;
     DeviceBuffer<int64_t> assignments;
     DeviceBuffer<int> ids;
     DeviceBuffer<double> packed;
@@ -138,13 +153,16 @@ struct CudaLikelihood::Storage {
     int sharedBytes;
     std::vector<int> ends;
 
-    Storage(int n, int l, int cats, double minRelative)
-        : nodes(n), sites(l), batch(rateBatch(n, l, cats)),
+    Storage(int n, int l, int cats, double minRelative, size_t limit)
+        : nodes(n), sites(l),
           chunkSize(std::min(n, std::max(1, int((16ULL << 20) / (size_t(l) * 20 * sizeof(double)))))),
-          codes(size_t(n) * l), model(1), branches(n), vectors(size_t(n) * l * 20 * batch),
-          rows(size_t(n) * l * batch), categories(cats), output(size_t(l) * cats), assignments(l),
+          layout(n, l, cats, limit),
+          codes(size_t(n) * l), model(1), branches(n), vectors(layout.doubles),
+          scores(n), categories(cats), output(size_t(l) * cats),
+          overflow(size_t(n - layout.resident) * l * 20), assignments(l),
           ids(chunkSize), packed(size_t(chunkSize) * l * 20), staging(packed.size()), ordered(n),
-          tree{n, l, codes.data(), vectors.data(), model.data()}, minimum(minRelative) {
+          tree{n, l, codes.data(), vectors.data(), model.data(), overflow.data(), layout.resident},
+          minimum(minRelative) {
         int device;
         cudaCheck(cudaGetDevice(&device));
         cudaCheck(cudaDeviceGetAttribute(&sharedBytes, cudaDevAttrMaxSharedMemoryPerBlock, device));
@@ -152,7 +170,7 @@ struct CudaLikelihood::Storage {
 
     // Stable counting sort by dependency level, retaining each node's
     // original postorder index for the final sequential likelihood fold.
-    void prepare(const std::vector<CudaBranch> &postorder, const double *rates, int count) {
+    void prepare(const std::vector<CudaBranch> &postorder, const double *rates, int count, bool sweep) {
         std::vector<int> depth(2 * nodes, 0);
         ends.clear();
         for (const auto &b : postorder) {
@@ -169,14 +187,27 @@ struct CudaLikelihood::Storage {
             start = next;
         }
         for (const auto &b : postorder) ordered.data()[ends[depth[b.node] - 1]++] = b;
+        if (sweep) {
+            // An internal has just one consumer. Only a pair of leaves
+            // needs a fresh slot, so floor(n/2) suffices even on a comb.
+            auto &slot = depth;
+            int next = nodes;
+            for (size_t i = 0; i < postorder.size(); ++i) {
+                auto &b = ordered.data()[i];
+                if (b.a >= nodes) b.a = slot[b.a];
+                if (b.b >= nodes) b.b = slot[b.b];
+                if (b.third >= nodes) b.third = slot[b.third];
+                b.node = slot[b.node] = b.a >= nodes ? b.a : b.b >= nodes ? b.b : next++;
+            }
+        }
         stream.upload(branches.data(), ordered.data(), postorder.size());
         stream.upload(categories.data(), rates, count);
     }
 };
 
 CudaLikelihood::CudaLikelihood(int n, int l, int cats, double minRelative, const CudaModel &model,
-                               const std::vector<const char *> &codes)
-    : storage(new Storage(n, l, cats, minRelative)) {
+                               const std::vector<const char *> &codes, size_t profileBytes)
+    : storage(new Storage(n, l, cats, minRelative, profileBytes)) {
     auto &s = *storage;
     std::vector<unsigned char> data(size_t(n) * l);
     for (int j = 0; j < n; ++j)
@@ -194,6 +225,11 @@ double *CudaLikelihood::stage() { return storage->staging.data(); }
 
 void CudaLikelihood::transfer(int first, int nodes, bool upload) {
     auto &s = *storage;
+    if (first - s.nodes + nodes > s.layout.resident) {
+        std::vector<int> ids(nodes);
+        for (int i = 0; i < nodes; ++i) ids[i] = first + i;
+        return transfer(ids.data(), nodes, upload);
+    }
     const size_t stride = size_t(s.sites) * 20;
     double *d = s.vectors.data() + (first - s.nodes) * stride;
     if (upload) s.stream.upload(d, stage(), nodes * stride);
@@ -231,11 +267,11 @@ double CudaLikelihood::logLikelihood(const std::vector<CudaBranch> &postorder, c
     if (root.third >= 0)
         level<false><<<1, block, 40 * count * sizeof(double), s.stream>>>(
             s.tree, s.branches.data() + rows - 2, s.categories.data(), count, s.assignments.data(),
-            s.minimum, nullptr);
+            s.minimum, nullptr, s.sites);
     branchLogLk<<<rows, block, (20 * count + s.sites) * sizeof(double), s.stream>>>(
-        s.tree, s.branches.data(), s.categories.data(), count, s.assignments.data(), s.minimum, s.rows.data());
+        s.tree, s.branches.data(), s.categories.data(), count, s.assignments.data(), s.minimum, s.scores.data());
     std::vector<double> scores(rows);
-    s.stream.download(scores.data(), s.rows.data(), rows);
+    s.stream.download(scores.data(), s.scores.data(), rows);
     s.stream.wait();
     double total = 0.0;
     for (double score : scores) total += score;
@@ -245,19 +281,25 @@ double CudaLikelihood::logLikelihood(const std::vector<CudaBranch> &postorder, c
 void CudaLikelihood::sweep(const std::vector<CudaBranch> &postorder, const double *rates,
                           int count, double *result) {
     auto &s = *storage;
-    s.prepare(postorder, rates, count);
-    for (int first = 0; first < count; first += s.batch) {
-        const int size = std::min(count - first, s.batch);
-        int start = 0;
-        for (int end : s.ends) {
-            level<true><<<dim3(end - start, size), block, 80 * sizeof(double), s.stream>>>(
-                s.tree, s.branches.data() + start, s.categories.data() + first, 1, nullptr,
-                s.minimum, s.rows.data());
-            start = end;
+    s.prepare(postorder, rates, count, true);
+    for (int p = 0; p < s.sites; p += s.layout.tile) {
+        CudaTree tree = s.tree;
+        tree.sites = std::min(s.sites - p, s.layout.tile);
+        tree.codes += p;
+        double *rows = tree.vectors + size_t(s.layout.batch) * (s.nodes / 2) * tree.sites * 20;
+        for (int first = 0; first < count; first += s.layout.batch) {
+            const int size = std::min(count - first, s.layout.batch);
+            int start = 0;
+            for (int end : s.ends) {
+                level<true><<<dim3(end - start, size), block, 80 * sizeof(double), s.stream>>>(
+                    tree, s.branches.data() + start, s.categories.data() + first, 1, nullptr,
+                    s.minimum, rows, s.sites);
+                start = end;
+            }
+            fold<<<dim3((tree.sites + block - 1) / block, size), block, 0, s.stream>>>(
+                rows, s.nodes, tree.sites, postorder.size(), postorder.back().third >= 0,
+                s.output.data() + size_t(first) * s.sites + p, s.sites);
         }
-        fold<<<dim3((s.sites + block - 1) / block, size), block, 0, s.stream>>>(
-            s.rows.data(), s.nodes, s.sites, postorder.size(), postorder.back().third >= 0,
-            s.output.data() + size_t(first) * s.sites);
     }
     s.stream.download(result, s.output.data(), size_t(count) * s.sites);
     s.stream.wait();
@@ -268,13 +310,13 @@ bool CudaLikelihood::recompute(const std::vector<CudaBranch> &postorder, const d
     auto &s = *storage;
     const size_t shared = size_t(count) * 40 * sizeof(double);
     if (shared > size_t(s.sharedBytes)) return false;
-    s.prepare(postorder, rates, count);
+    s.prepare(postorder, rates, count, false);
     s.stream.upload(s.assignments.data(), ratecat, s.sites);
     int start = 0;
     for (int end : s.ends) {
         level<false><<<end - start, block, shared, s.stream>>>(
             s.tree, s.branches.data() + start, s.categories.data(), count, s.assignments.data(),
-            s.minimum, nullptr);
+            s.minimum, nullptr, s.sites);
         start = end;
     }
     s.stream.wait();

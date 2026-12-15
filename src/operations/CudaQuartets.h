@@ -23,7 +23,7 @@ class CudaQuartets {
     std::unique_ptr<Storage> buffers;
 public:
     CudaQuartets(CudaTree tree, int rates, const double *rate, const int64_t *ratecat,
-                 int accuracy, int capacity, int upCapacity);
+                 int accuracy, int capacity, int upCapacity, size_t upBytes = 1ULL << 30);
     ~CudaQuartets();
     void reserveUp(int slots);
     void setRates(int n, const double *rates, const int64_t *ratecat);

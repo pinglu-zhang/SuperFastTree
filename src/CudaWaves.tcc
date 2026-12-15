@@ -66,7 +66,10 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         // of backend never discards a live up-profile after a swap.
         const size_t minWidth = std::max(16, 8 * options.threads);
         if (cuts.size() < minWidth) return false;
-        if (nni && options.fastNNI) {
+        // A pruned round with a resident tree only exchanges the collar.
+        // Switching to CPU here would download every stale profile and
+        // upload the entire tree on the next unpruned round.
+        if (nni && options.fastNNI && !deviceML) {
             size_t active = 0;
             for (int cut : cuts) {
                 bool ready = false;
@@ -87,6 +90,7 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         // directions of the dense tree. Thin or pruned rounds favor SIMD.
         if (cuts.size() < 128 || std::count(traversal.begin(), traversal.end(), ibool(true)) * 4 > nSeqs)
             return false;
+        if (!CudaMinimum::fits(nSeqs, nPos)) return false;
     }
 
     struct Cursor {

@@ -21,14 +21,23 @@ struct Block {
     const int64_t *ratecat;
     double *workspace;
     bool sharedProducts;
+    int upLimit;
+    double *overflow;
 
     __device__ int temporary(int index) const {
         return -(upCapacity + temporaries * (int) blockIdx.x + index + 1);
     }
 
     __device__ double *vectors(int node, int pos) const {
-        const size_t index = node < 0 ? -node - 1 : node - tree.leaves;
-        return (node < 0 ? workspace : tree.vectors) + (index * tree.sites + pos) * 20;
+        if (node >= 0) return tree.profile(node, pos);
+        int index = -node - 1;
+        if (overflow && index >= upLimit) {
+            if (index < upCapacity)
+                return overflow + (size_t(index - upLimit) * tree.sites + pos) * 20;
+            // Per-job temporaries always follow the resident ancestor bank.
+            index -= upCapacity - upLimit;
+        }
+        return workspace + (size_t(index) * tree.sites + pos) * 20;
     }
 
     __device__ const double *read(int node, int pos) const {

@@ -11,13 +11,21 @@ struct CudaTree {
     const unsigned char *codes;
     double *vectors;
     const CudaModel *model;
+    double *overflow;
+    int resident;
 #ifdef __CUDACC__
-    __device__ const double *get(int node, int pos) const {
+    __device__ double *profile(int node, int pos) const {
+        const int index = node - leaves;
+        if (overflow && index >= resident)
+            return overflow + (size_t(index - resident) * sites + pos) * 20;
+        return vectors + (size_t(index) * sites + pos) * 20;
+    }
+    __device__ const double *get(int node, int pos, int codeStride) const {
         if (node < leaves) {
-            const int c = codes[size_t(node) * sites + pos];
+            const int c = codes[size_t(node) * codeStride + pos];
             return c == 20 ? nullptr : model->freq[c];
         }
-        const double *p = vectors + (size_t(node - leaves) * sites + pos) * 20;
+        const double *p = profile(node, pos);
         return p[0] == p[0] ? p : nullptr;
     }
 #endif
@@ -33,7 +41,7 @@ class CudaLikelihood {
     std::unique_ptr<Storage> storage;
 public:
     CudaLikelihood(int n, int l, int cats, double minRelative, const CudaModel &model,
-                   const std::vector<const char *> &codes);
+                   const std::vector<const char *> &codes, size_t profileBytes = 20ULL << 30);
     ~CudaLikelihood();
     CudaTree tree();
     int chunk() const;

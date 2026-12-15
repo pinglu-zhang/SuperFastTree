@@ -12,7 +12,8 @@ using namespace veryfasttree;
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
-    constexpr int n = 48, sites = 137, m = 17, gap = 127;
+    // 34 x 68 reaches the many-pair kernel. Two rows use the short path.
+    constexpr int n = 96, sites = 137, m = 34, gap = 127;
     std::mt19937_64 rng(187);
     std::uniform_real_distribution<double> unit(0, 1);
     CudaDistanceMatrix matrix;

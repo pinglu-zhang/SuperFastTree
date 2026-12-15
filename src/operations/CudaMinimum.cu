@@ -98,6 +98,15 @@ struct CudaMinimum::Storage {
           profiles{n, l, codes.data(), matrix.data(), down.data(), up.data()} {}
 };
 
+bool CudaMinimum::fits(int n, int l) {
+    size_t available, total;
+    cudaCheck(cudaMemGetInfo(&available, &total));
+    // A growing ancestor bank temporarily owns both allocations. At most
+    // one ancestor slot per internal node, plus the downward tree and codes.
+    const size_t bytes = size_t(n) * l * (3 * sizeof(CudaSite) + 1);
+    return bytes <= std::min<size_t>(available * 3 / 4, 22ULL << 30);
+}
+
 CudaMinimum::CudaMinimum(int n, int l, const CudaDistanceMatrix &matrix,
                          const std::vector<const char *> &codes, int capacity, int upCapacity)
     : storage(new Storage(n, l, capacity, upCapacity ? upCapacity : n)) {

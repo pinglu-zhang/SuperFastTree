@@ -263,7 +263,14 @@ int main() {
     stream.upload(gpuCodes.data(), codes.data(), codes.size());
     stream.upload(gpuModel.data(), &model, 1);
     stream.wait();
-    CudaTree tree{gapLeaf + 1, sites, gpuCodes.data(), nullptr, gpuModel.data()};
+    CudaTree tree{};
+    tree.leaves = gapLeaf + 1;
+    tree.sites = sites;
+    tree.codes = gpuCodes.data();
+    tree.model = gpuModel.data();
+    const size_t half = (batch / 2) * sites * 20;
+    DeviceBuffer<double> down(half);
+    MappedBuffer<double> tail(half);
     CudaSupport support(counts.data(), sites, boots, batch);
     std::vector<Lengths> lengths(batch);
     for (int i = 0; i < batch; ++i) {
@@ -273,21 +280,30 @@ int main() {
     }
     for (int accuracy : {1, 2}) {
         int64_t single[sites] = {};
-        CudaQuartets engine(tree, 1, rate, single, accuracy, batch, batch);
+        // Exercise resident and mapped ancestors across a live pool grow.
+        // Also store alternate jobs in the two downward profile banks.
+        const bool compact = accuracy == 2;
+        if (compact) {
+            tree.vectors = down.data();
+            tree.overflow = tail.data();
+            tree.resident = batch / 2;
+        }
+        CudaQuartets engine(tree, 1, rate, single, accuracy, batch, batch,
+                            compact ? half * sizeof(double) : 1ULL << 30);
         engine.setRates(cats, rate, category);
         auto jobs = engine.jobs();
         for (int i = 0; i < batch; ++i) {
             jobs[i] = {};
             for (int j = 0; j < 4; ++j) jobs[i].node[j] = 4 * i + j;
             std::copy_n(lengths[i].data(), 5, jobs[i].length);
-            jobs[i].node[0] = -1 - i;
+            jobs[i].node[0] = compact && i % 2 ? tree.leaves + i : -1 - i;
         }
         engine.prepareUp(batch);
         // Growing the active ancestor pool must retain already queued rows.
         engine.reserveUp(2 * batch);
         for (int i = 0; i < batch; ++i) {
+            jobs[i].node[3] = jobs[i].node[0];
             jobs[i].node[0] = 4 * i;
-            jobs[i].node[3] = -1 - i;
         }
         const int *votes = engine.testSplits(batch, support);
         const std::vector<CudaQuartet> splits(jobs, jobs + batch);
