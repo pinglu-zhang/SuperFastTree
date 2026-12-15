@@ -231,20 +231,20 @@ AbsFastTreeImpl(void)::run() {
                     log << "WARNING! This alignment consists of closely-related and very-long sequences." << std::endl;
                 }
                 if (warn_len) {
-                    log << "This version of VeryFastTree may not report reasonable branch lengths!" << std::endl;
+                    log << "This version of superFastTree may not report reasonable branch lengths!" << std::endl;
                     if (options.doublePrecision) {
                         log << "Consider changing MLMinBranchLengthTolerance." << std::endl;
                     } else {
-                        log << "Consider use VeryFastTree with -double-precision." << std::endl;
+                        log << "Consider use superFastTree with -double-precision." << std::endl;
                     }
                     log << "For more information, visit" << std::endl;
                     log << "http://www.microbesonline.org/fasttree/#BranchLen" << std::endl;
 
                 }
                 if (warn) {
-                    log << "WARNING! VeryFastTree (or other standard maximum-likelihood tools)" << std::endl;
+                    log << "WARNING! superFastTree (or other standard maximum-likelihood tools)" << std::endl;
                     log << "may not be appropriate for aligments of very closely-related sequences" << std::endl;
-                    log << "like this one, as VeryFastTree does not account for recombination or gene conversion"
+                    log << "like this one, as superFastTree does not account for recombination or gene conversion"
                         << std::endl << std::endl;
 
                 }

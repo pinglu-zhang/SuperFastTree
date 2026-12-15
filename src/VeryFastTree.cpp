@@ -102,7 +102,7 @@ void VeryFastTree::settings(std::ostream &log) {
     }
 
     if (!options.transitionFile.empty()) {
-        log << "Warning: custom matrices may create numerical problems for single-precision VeryFastTree.\n"
+        log << "Warning: custom matrices may create numerical problems for single-precision superFastTree.\n"
                "You may want to use with -double-precision";
     }
 
@@ -173,7 +173,7 @@ void VeryFastTree::settings(std::ostream &log) {
             mlnniString += strformat(" opt-each=%d", options.mlAccuracy);
         }
 
-        log << "VeryFastTree Version " << Constants::version << " " << Constants::compileFlags;
+        log << Constants::name << " Version " << Constants::version << " " << Constants::compileFlags;
         if (options.doublePrecision){
             log << " Double precision";
         }

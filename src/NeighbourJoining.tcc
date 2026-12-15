@@ -1360,7 +1360,7 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
             if (!(lkAB > 0)) {
                 /* If this happens, it indicates a numerical problem that needs to be addressed elsewhere,
                    so report all the details */
-                log << "# VeryFastTree.c::PairLogLk -- numerical problem!" << std::endl;
+                log << "# superFastTree::PairLogLk -- numerical problem!" << std::endl;
                 log << "# This block is intended for loading into R" << std::endl;
 
                 log << strformat("lkAB = %.8g", lkAB) << std::endl;

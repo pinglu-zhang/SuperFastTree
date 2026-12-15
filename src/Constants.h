@@ -53,8 +53,8 @@ namespace veryfasttree {
         const std::string codesStringAA = "ARNDCQEGHILKMFPSTWYV";
         const std::string codesStringNT = "ACGT";
 
-        const std::string name = "VeryFastTree";
-        const std::string version = "4.0.5";
+        const std::string name = "superFastTree";
+        const std::string version = "0.1.0 (based on VeryFastTree 4.0.5)";
         const std::string compileFlags =
                 "(OpenMP"
                 #ifdef __AVX__

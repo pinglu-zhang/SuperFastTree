@@ -1,28 +1,20 @@
-# VeryFastTree
+# superFastTree
 
-**VeryFastTree** is a new tool designed for efficient phylogenetic tree inference, specifically tailored to handle massive taxonomic datasets. It is a highly-tuned implementation based on the [FastTree-2](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0009490) tool that takes advantage of parallelization and vectorization strategies to speed up the inference of phylogenies for huge alignments.
+**superFastTree** is a high-performance phylogenetic tree inference engine tailored for ultra-large alignments (100K–1M+ sequences), derived from [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0009490) under the GNU GPL v3.0 license.
 
-Regarding the performance, for example, **VeryFastTree** (v4.0 - July 2023) is able to construct a tree on one server (two 32-core Intel Xeon Ice Lake 8352Y processors) using single precision arithmetic from an [ultra-large one million taxa alignment](https://kim.bio.upenn.edu/software/csd.shtml) in 36 hours, while our previous version (v3.0) and FastTree-2 require more than 5 days. That is, **VeryFastTree-4.0 is more than 3x times faster than VeryFastTree-3.0 and FastTree-2, respectively**.
+It preserves full command-line compatibility with FastTree-2 and VeryFastTree while targeting further acceleration via modern CPU vectorization (AVX-512), multi-core parallelization, and GPU (CUDA) offloading.
 
-It is important to highlight that **VeryFastTree** keeps unchanged the phases, methods and heuristics used by FastTree-2 to estimate the phylogenetic tree. In this way, it produces trees with the same topological accuracy than FastTree-2. In addition, unlike the parallel version of FastTree-2, VeryFastTree is deterministic.
+### License & Attribution
 
-To facilitate the adoption from the research community, VeryFastTree keeps exactly the same command line arguments than FastTree-2. In this way, it is only necessary to replace the call to FastTree-2 by a call to VeryFastTree using the same options to increase the overall performance.
+`superFastTree` is distributed under the **GNU General Public License v3.0 (GPL-3.0)** (see `LICENSE`), modified from VeryFastTree 4.0.5 (2026).
 
-**VeryFastTree** is now included as package in [Bioconda](https://anaconda.org/bioconda/veryfasttree), [Homebrew](https://formulae.brew.sh/formula/veryfasttree#default), [MacPorts](https://ports.macports.org/port/veryfasttree) and all Debian-based Linux distributions.
+If you use **superFastTree**, please also cite the foundational works it builds upon:
 
-**VeryFastTree** has also Python bindings [here](https://pypi.org/project/veryfasttree/).
+* **FastTree-2**: Morgan N. Price, Paramvir S. Dehal, and Adam P. Arkin. *FastTree 2 – Approximately Maximum-Likelihood Trees for Large Alignments*. PLoS ONE, 5(3): e9490, 2010.
+* **VeryFastTree 4.0**: [Efficient phylogenetic tree inference for massive taxonomic datasets: harnessing the power of a server to analyze 1 million taxa](https://doi.org/10.1093/gigascience/giae055), César Piñeiro and Juan C. Pichel, GigaScience, vol. 13, pages 1-12, 2024.
+* **VeryFastTree**: [VeryFastTree: speeding up the estimation of phylogenies for large alignments through parallelization and vectorization strategies](https://doi.org/10.1093/bioinformatics/btaa582), César Piñeiro, José M. Abuín and Juan C. Pichel, Bioinformatics, vol. 36, no. 17, pages 4658-4659, 2020.
 
-If you use **VeryFastTree**, please cite the following works:
-
-* [Efficient phylogenetic tree inference for massive taxonomic datasets: harnessing the power of a server to analyze 1 million taxa](https://doi.org/10.1093/gigascience/giae055)  
-César Piñeiro and Juan C. Pichel.  
-GigaScience, vol. 13, pages 1-12, 2024.
-
-* [VeryFastTree: speeding up the estimation of phylogenies for large alignments through parallelization and vectorization strategies](https://doi.org/10.1093/bioinformatics/btaa582)  
-César Piñeiro, José M. Abuín and Juan C. Pichel.  
-Bioinformatics, vol. 36, no. 17, pages 4658-4659, 2020.
-
-**Release Notes**:
+**Upstream Release Notes (VeryFastTree)**:
 
 - v4.0 (July 2023):
     - Introduction of new thread levels for improved parallelization.
@@ -72,7 +64,7 @@ Bioinformatics, vol. 36, no. 17, pages 4658-4659, 2020.
 
 ## Requirements
 
-All the libraries needed to compile **VeryFastTree** are included inside the lib folder. The
+All the libraries needed to compile **superFastTree** are included inside the `libs` folder. The
 other basic requirements are:
 
 * CMake v3.5+
@@ -136,13 +128,13 @@ Linux/MacOS:
     make install #Optional
 
 
-## Running VeryFastTree ##
+## Running superFastTree ##
 
-**To improve the usability and facilitate the adoption of VeryFastTree, it implements the same command interface than FastTree-2. It means that arguments have exactly the same behavior as in FastTree-2.** All these arguments can be consulted with the *-h* option. As a consequence, to take advantage of the performance benefits provided by VeryFastTree is only necessary to replace the call to FastTree-2 by a call to VeryFastTree using the same options.  
+**superFastTree preserves the same command-line interface as FastTree-2 and VeryFastTree.** All arguments can be consulted with the `-h` or `-expert` option.
 
-VeryFastTree accepts alignments in NEXUS, Fasta, Fastq or Phylip interleaved formats compressed with ZLib and libBZ2.
+superFastTree accepts alignments in NEXUS, Fasta, Fastq or Phylip interleaved formats compressed with ZLib and libBZ2.
 
-On the other hand, VeryFastTree has its own extra arguments which have been grouped in the  *Optimizations* section. These arguments are related to the parametrization of the different parallelization and vectorization strategies included in VeryFastTree. Next we list and explain the new arguments available:
+Extra arguments in the *Optimizations* section:
 
 - **-threads [n]**
 Number of threads (*n*) used in the parallel execution. If this option is not set, the corresponding value will be obtained from the environment variable *OMP\_NUM\_THREADS*. This is the same approach followed by FastTree-2. If *n=1*, VeryFastTree behaves in the same way than FastTree-2 compiled without the *-DOPENMP* flag.
