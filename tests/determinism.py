@@ -25,10 +25,14 @@ def alignment(path, alphabet, count, length):
 def check(binary, work, threads, name, msa, flags):
     reference = None
     rounds = [] if "-noml" in flags else ["-mlnni", "2"]
-    for extension in ("NONE", "SSE3", "AVX2", "AVX512", "AUTO"):
-        for count in threads:
+    # The serial SPR implementation is a reference for both accepted moves
+    # and the profile updates performed when a candidate is rejected.
+    cases = [("NONE", [1], ["-threads-level", "3"])] if "-threads-level" not in flags else []
+    cases.extend((ext, threads, []) for ext in ("NONE", "SSE3", "AVX2", "AVX512", "AUTO"))
+    for extension, counts_to_run, level in cases:
+        for count in counts_to_run:
             cmd = [binary, "-threads", str(count), "-ext", extension, "-boot", "30",
-                   "-nni", "4", *rounds, *flags, str(msa)]
+                   "-nni", "4", *rounds, *flags, *level, str(msa)]
             result = subprocess.run(cmd, capture_output=True, cwd=work)
             if result.returncode or not result.stdout.rstrip().endswith(b";"):
                 raise RuntimeError(f"{cmd}\n{result.stderr[-1500:]!r}")
@@ -59,11 +63,15 @@ def main():
         constraints.write_text("".join(f">s{i}\n{i % 2}0-{int(i % 3 == 0)}\n"
                                        for i in range(20)))
         check(binary, work, threads, "protein", aa, ["-lg", "-gamma", "-double-precision"])
+        sparse = work / "sparse.fa"
+        alignment(sparse, "ACDEFGHIKLMNPQRSTVWY" + "-" * 60, 67, 322)
+        check(binary, work, threads, "sparse", sparse,
+              ["-double-precision", "-lg", "-cat", "1", "-sprlength", "4"])
         check(binary, work, threads, "second", aa, ["-fastest", "-2nd", "-threads-mode", "0"])
         check(binary, work, threads, "nucleotide", nt, ["-nt", "-gamma", "-notop"])
         check(binary, work, threads, "constraints", nt,
               ["-nt", "-gtr", "-double-precision", "-constraints", str(constraints)])
-        check(binary, work, threads, "partitioned-spr", aa,
+        check(binary, work, threads, "bionj-spr", aa,
               ["-threads-level", "4", "-sprlength", "1", "-bionj", "-noml"])
         ties = work / "ties.fa"
         ties.write_text("".join(f">t{i}\n{'A' * i}C{'A' * (15 - i)}\n" for i in range(16)))

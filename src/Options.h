@@ -97,7 +97,7 @@ namespace veryfasttree {
         int threads = 1;
         bool threadsVerbose = false;
         bool deterministic = true;
-        int threadsLevel = 3;
+        int threadsLevel = 4;
         int particioningTendencyWindow = 50;
         bool doublePrecision = false;
         int fastexp = 0;

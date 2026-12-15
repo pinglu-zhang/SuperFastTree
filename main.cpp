@@ -58,7 +58,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << padd << "[ -constraints constraintAlignment [ -constraintWeight 100.0 ] ]" << std::endl;
     description << padd << "[-log logfile]" << std::endl;
     description << padd << "[ alignment_file ]" << std::endl;
-    description << padd << "[ -threads 1 ] [ -threads-level 3 [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
+    description << padd << "[ -threads 1 ] [ -threads-level 4 [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
     description << padd << "[ -double-precision ] [ -ext AUTO ] [ -fastexp 0 ]" << std::endl;
     description << padd << "[ -disk-computing ] [ -disk-computing-path ./ ] [ -disk-dynamic-limit inf ]" << std::endl;
     description << padd << "[ -relative-progress ]" << std::endl;
@@ -441,7 +441,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     app.add_option("-threads-level", options.threadsLevel,
                    "parallelize NJ (0), profile updates and split tests (1), NNI (2), ML lengths and likelihoods"
-                   " (3, default), and SPR (4). Levels are cumulative. Hold this setting fixed when comparing"
+                   " (3), and balanced SPR (4, default). Levels are cumulative. Hold this setting fixed when comparing"
                    " thread counts, since it selects a traversal order.")->
             type_name("lvl")->check(CLI::Range(0, 4))->group(optimizations);
 

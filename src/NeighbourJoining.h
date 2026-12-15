@@ -6,7 +6,9 @@
 #include "TransitionMatrix.h"
 #include "HashTable.h"
 #include "Alignment.h"
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include <list>
 #include <iostream>
@@ -139,7 +141,8 @@ namespace veryfasttree {
             char *codes;
             /* empty if no non-constant positions, e.g. for leaves */
             numeric_t *vectors;
-            size_t vectorsSize;
+            size_t vectorsSize = 0;
+            bool scratch = false; // worker-owned dense storage survives reset() and resizeVector()
 
             void setVectorSize(size_t n, numeric_t val, bool fixed = true);
 
@@ -158,7 +161,7 @@ namespace veryfasttree {
 
             int64_t nGaps; /*precalculated in construction*/
 
-            Profile(int64_t nPos, int64_t nConstraints);
+            Profile(int64_t nPos, int64_t nConstraints, size_t reserve = 0);
 
             Profile(int64_t nPos, int64_t nConstraints, uintptr_t &mem, uintptr_t vmen, bool test = false);
 
@@ -169,8 +172,42 @@ namespace veryfasttree {
             void reset();
         };
 
+        // One quartet needs two pair posteriors and at most one triplet at a time.
+        // pairLogLk and posteriorProfile share rate tables only within a worker.
+        struct PairSite {
+            numeric_t *a, *b;
+            int64_t rateOffset;
+        };
+
+        struct MLScratch {
+            std::vector<PairSite> pair;
+            // Exact branch lengths recur across neighboring quartet searches.
+            // A direct-mapped table bounds the storage and avoids per-row allocations.
+            enum { slots = 128 };
+            double length[slots];
+            std::vector<numeric_t, typename op_t::Allocator> multipliers;
+            Profile ab, cd, triplet;
+            std::vector<numeric_t, typename op_t::Allocator> eigen1, eigen2;
+            std::vector<double> same1, diff1, same2, diff2, sites;
+
+            MLScratch(int64_t nPos, int64_t stride)
+                    : ab(nPos, 0, nPos * stride), cd(nPos, 0, nPos * stride),
+                      triplet(nPos, 0, nPos * stride) {
+                std::fill_n(length, slots, -1.0);
+            }
+        };
+
+        MLScratch &mlScratch() {
+            auto &worker = mlWorkers[omp_get_thread_num()];
+            if (!worker) {
+                worker = make_unique2<MLScratch>(nPos, nCodeSize);
+            }
+            return *worker;
+        }
+
         struct Rates {
             std::vector<numeric_t, typename op_t::Allocator> rates;    /* 1 per rate category */
+            std::vector<int64_t> active;     /* only categories assigned to a position */
             std::vector<int64_t> ratecat;    /* 1 category per position */
 
             /* Allocate or reallocate the rate categories, and set every position
@@ -231,6 +268,17 @@ namespace veryfasttree {
             int64_t age;                /* number of joins since a refresh */
         };
 
+        enum { leafTileSize = 16 };
+        struct LeafSite {
+            int64_t pos;
+            const double *row;
+        };
+
+        struct HitWorkspace {
+            std::vector<Besthit> combined, unique;
+            std::vector<LeafSite> sites;
+        };
+
         struct TopHits {
             int64_t m;             /* size of a full top hits list, usually sqrt(N) */
             int64_t q;             /* size of a 2nd-level top hits, usually sqrt(m) */
@@ -238,7 +286,9 @@ namespace veryfasttree {
             std::vector<TopHitsList> topHitsLists; /* one per node */
             // One candidate per active ancestor, retained in original hit-list order.
             std::vector<ibool> seen;
-            std::vector<Besthit> candidates;
+            std::vector<Besthit> candidates, scan;
+            std::vector<int64_t> inVisible;
+            std::vector<HitWorkspace> workers;
             std::vector<Hit> visible;        /* the "visible" (very best) hit for each node */
 
             /* The top-visible set is a subset, usually of size m, of the visible set --
@@ -270,6 +320,7 @@ namespace veryfasttree {
         Options &options;
         ProgressReport &progressReport;
         std::vector<Debug> counters;
+        std::vector<std::unique_ptr<MLScratch>> mlWorkers;
         Debug &debug() { return counters[omp_get_thread_num()]; }
         /* The input */
         int64_t nSeqs;
@@ -439,6 +490,7 @@ namespace veryfasttree {
 
         /* expeigen[iRate*nCodes + j] = exp(length * rate iRate * eigenvalue j) */
         void expEigenRates(double length, std::vector<numeric_t, typename op_t::Allocator> &expeigenRates);
+        void fillEigenRates(double length, numeric_t *expeigenRates);
 
         /* E.g. GET_FREQ(profile,iPos,iVector)
            Gets the next element of the vectors (and updates iVector), or
@@ -462,8 +514,8 @@ namespace veryfasttree {
 
         void normalizeFreq(numeric_t freq[], DistanceMatrix<Precision, op_t::ALIGNMENT> &dmat);
 
-        /* Allocate, if necessary, and recompute the codeDist*/
-        void setCodeDist(Profile &profile, bool shared = false);
+        // The out-profile has one dense vector per site.
+        void setCodeDist(Profile &profile, int64_t site);
 
         /* f1 can be NULL if code1 != NOCODE, and similarly for f2
            Or, if (say) weight1 was 0, then can have code1==NOCODE *and* f1==NULL
@@ -500,11 +552,13 @@ namespace veryfasttree {
         };
 
         struct QuartetOpt {
-            int64_t nEval;            /* number of likelihood evaluations */
-            /* The pair to optimize */
-            Profile *pair1;
-            Profile *pair2;
+            int64_t nEval = 0;
+            Profile *pair1, *pair2;
+            MLScratch *prepared;
         };
+
+        void preparePair(QuartetOpt &qo, Profile &a, Profile &b);
+        double preparedPairLogLk(QuartetOpt &qo, double length);
 
         double pairNegLogLk(double x, QuartetOpt &qo);
 
@@ -526,6 +580,8 @@ namespace veryfasttree {
         };
 
         void correctedPairDistances(Profile *profiles[], int nProfiles, double distances[6]);
+
+        void finishPairDistances(const Besthit hit[], int nProfiles, double distances[6]);
 
         /* output is indexed by nni_t
            To ensure good behavior while evaluating a subtree-prune-regraft move as a series
@@ -611,7 +667,20 @@ namespace veryfasttree {
          */
         void recomputeProfile(std::unique_ptr<Profile> upProfiles[], int64_t node, int64_t useML);
 
+        // Reused only while a site-rate sweep holds the topology fixed.
+        struct TreeLikelihoodWork {
+            std::vector<int64_t> nodes, ready;
+            std::unique_ptr<std::atomic<int>[]> pending;
+            std::vector<double> rows, contributions, product;
+        };
+
+        double treeLogLk(double site_loglk[], TreeLikelihoodWork &work);
+
         void recomputeMLProfiles();
+
+        void collectLikelihoodNodes(TreeLikelihoodWork &work);
+
+        void recomputeMLProfiles(TreeLikelihoodWork &work);
 
         /* If bionj is set, computes the weight to be given to A when computing the
            profile for the ancestor of A and B. C and D are the other profiles in the quartet
@@ -636,6 +705,12 @@ namespace veryfasttree {
         void fastNJSearch(int64_t nActive, std::vector<Besthit> &visible, Besthit &bestjoin);
 
         /* Subroutines for handling the tophits heuristic */
+
+        void compactLeaf(int64_t node, const double lookup[][NOCODE + 1], std::vector<LeafSite> &sites);
+        void finishLeafHit(int64_t seed, int64_t other, double top, int64_t used, Besthit &hit);
+        void scoreLeaf(int64_t seed, int64_t other, const std::vector<LeafSite> &sites, Besthit &hit);
+        void scanLeafTile(int64_t seed, int64_t first, const char *tile,
+                          const std::vector<LeafSite> &sites, Besthit hits[]);
 
         /* Before we do any joins -- sets tophits and visible
            NJ may be modified by setting out-distances
@@ -669,13 +744,13 @@ namespace veryfasttree {
         /* Given candidate hits from one node, "transfer" them to another node:
            Stores them in a new place in the same order
            searches up to active nodes if hits involve non-active nodes
-           If update flag is set, it also recomputes distance and criterion
+           If a compact leaf is supplied, this recomputes distance and criterion
            (and ensures that out-distances are updated); otherwise
            it sets dist to -1e20 and criterion to 1e20
 
          */
         void transferBestHits(int64_t nActive, int64_t iNode, std::vector<Besthit> &oldhits, int64_t nOldHits,
-                              Besthit newhits[], bool updateDistance);
+                              Besthit newhits[], const std::vector<LeafSite> *sites);
 
         /* Create best hit objects from 1 or more hits. Do not update out-distances or set criteria */
         void hitsToBestHits(std::vector<Hit> &hits, int64_t iNode, Besthit newhits[]);
@@ -708,6 +783,8 @@ namespace veryfasttree {
 
         /* The three internal branch lengths or log likelihoods*/
         enum NNI chooseNNI(Profile *profiles[4], double criteria[3]);
+
+        NNI scoreNNI(Profile *profiles[4], const double d[6], double criteria[3]);
 
         /* length[] is ordered as described by quartet_length_t, but after we do the swap
            of B with C (to give AC|BD) or B with D (to get AD|BC), if that is the returned choice
@@ -762,9 +839,9 @@ namespace veryfasttree {
          *  readTree                    level-1     parallelTraverse
          *  reliabilityNJ               level-1     treePartitioning(0)
          *  recomputeProfiles           level-1     parallelTraverse
-         *  recomputeMLProfiles         level-1     parallelTraverse
+         *  recomputeMLProfiles         level-1     bottom-up node dependencies
          *  optimizeAllBranchLengths    level-3     treePartitioning(1)
-         *  treeLogLk                   level-3     parallelTraverse
+         *  treeLogLk                   level-3     postorder batches
          *  DoNNI                       level-2     treePartitioning(2)
          *  SPR                         level-4     treePartitioning(options.maxSPRLength + 2)
          *  updateBranchLengths         level-1     treePartitioning(0)
@@ -789,10 +866,8 @@ namespace veryfasttree {
                                 std::unique_ptr<Profile> upProfiles[], std::vector<ibool> &traversal,
                                 const std::function<void()> &showlog);
 
-        inline void traverseSPR(int64_t &iDone, int64_t iRound, int64_t nRounds, std::unique_ptr<Profile> upProfiles[],
-                                std::vector<ibool> &traversal, std::vector<ibool> &processed,
-                                int64_t node, double last_tot_len);
-
+        void balancedSPR(int64_t iRound, int64_t nRounds, const std::vector<int64_t> &order,
+                         std::unique_ptr<Profile> upProfiles[]);
 
         inline void traverseRecomputeProfiles(int64_t node, DistanceMatrix<Precision, op_t::ALIGNMENT> &dmat);
 

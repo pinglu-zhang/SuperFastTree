@@ -117,7 +117,7 @@ VeryFastTree [\-nt] [\-n 100] [\-quote] [\-pseudo | \-pseudo 1.0]
 [ \-constraints constraintAlignment [ \-constraintWeight 100.0 ] ]
 [\-log logfile]
 [ alignment_file ]
-[ \-threads 1 ] [ \-threads\-level 3 [ \-threads\-ptw 20 ] [\-threads\-verbose]
+[ \-threads 1 ] [ \-threads\-level 4 [ \-threads\-ptw 50 ] [\-threads\-verbose]
 [ \-double\-precision ] [ \-ext AUTO ] [ \-fastexp 0 ]
 [ \-disk\-computing ] [ \-disk\-computing\-path ./ ] [ \-disk\-dynamic\-limit inf ]
 [ \-relative\-progress ]
@@ -326,8 +326,10 @@ OMP_NUM_THREADS when set and one worker otherwise. The default seed is 314159.
 .HP
 \fB\-threads-level\fR <number> in [0 - 4] controls which phases run in parallel.
 Level 0 parallelizes neighbor joining. Level 1 adds profiles and split tests,
-level 2 adds partitioned NNI, level 3 (default) adds ML lengths and likelihoods,
-and level 4 adds partitioned SPR. Each level includes the previous ones.
+level 2 adds partitioned NNI, level 3 adds ML lengths and likelihoods,
+and level 4 (default) parallelizes the distances within each balanced SPR quartet.
+SPR applies improvements in postorder. BIONJ and slow searches use serial SPR.
+Each level includes the previous ones.
 For a given level, the traversal order is independent of the worker count.
 .HP
 \fB\-threads-mode\fR <number> accepts 0 and 1 for compatibility.

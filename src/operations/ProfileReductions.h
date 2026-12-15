@@ -181,8 +181,11 @@ namespace detail {
                 for (; i + 16 <= n; i += 16) {
                     Block::add16(lanes, (p + i)...);
                 }
-                for (; i < n; i += 4) {
+                for (; i + 4 <= n; i += 4) {
                     Block::add4(lanes, (p + i)...);
+                }
+                for (int j = 0; i < n; ++i, ++j) {
+                    lanes[j] += ProfileBlock<T, sizeof(T)>::term((p + i)...);
                 }
             }
             return Block::sum(lanes);

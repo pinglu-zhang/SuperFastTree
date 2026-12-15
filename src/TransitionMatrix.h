@@ -67,6 +67,7 @@ namespace veryfasttree {
         /* the eigenmatrix, with the eigenvectors as columns and rotations of individual
            characters as rows. Also includes a NOCODE entry for gaps */
         alignas(Aligment) numeric_t codeFreq[NOCODE + 1][alignsz(MAXCODES, Aligment / sizeof(numeric_t))];
+        alignas(Aligment) numeric_t codeFreqT[MAXCODES][MAXCODES]; /* transpose, excluding gaps */
         /* Inverse of eigenmatrix */
         alignas(Aligment) numeric_t eigeninv[MAXCODES][alignsz(MAXCODES, Aligment / sizeof(numeric_t))];
         alignas(Aligment) numeric_t eigeninvT[MAXCODES][MAXCODES]; /* transpose of eigeninv */
@@ -74,6 +75,20 @@ namespace veryfasttree {
         /* These are for approximate posteriors (off by default) */
         alignas(Aligment) numeric_t nearP[MAXCODES][MAXCODES]; /* nearP[i][j] = P(parent=j | both children are i, both lengths are 0.1 */
         alignas(Aligment) numeric_t nearFreq[MAXCODES][MAXCODES]; /* rotation of nearP/stat */
+
+        // Operate on independent outputs in parallel, with the same four
+        // reduction lanes and final pairings as ProfileReductions::reduce.
+        static void rotate20(const numeric_t *v, const numeric_t mt[][MAXCODES], numeric_t *out) {
+            #pragma omp simd
+            for (int j = 0; j < 20; ++j) {
+                auto lane = [&](int i) {
+                    numeric_t lo = v[i] * mt[i][j] + v[i + 8] * mt[i + 8][j];
+                    numeric_t hi = v[i + 4] * mt[i + 4][j] + v[i + 12] * mt[i + 12][j];
+                    return (numeric_t(0) + (lo + hi)) + v[i + 16] * mt[i + 16][j];
+                };
+                out[j] = (lane(0) + lane(2)) + (lane(1) + lane(3));
+            }
+        }
 
         TransitionMatrix();
 

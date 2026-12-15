@@ -4,13 +4,16 @@
 #include <tuple>
 #include <unordered_map>
 #include <cstring>
+#if defined(__AVX2__) || defined(__AVX512F__)
+#include <immintrin.h>
+#endif
 
 #define AbsNeighbourJoining(...) \
 template<typename Precision, template<class> class Operations> \
 __VA_ARGS__ veryfasttree::NeighbourJoining<Precision, Operations>
 
 
-AbsNeighbourJoining()::Profile::Profile(int64_t nPos, int64_t nConstraints) {
+AbsNeighbourJoining()::Profile::Profile(int64_t nPos, int64_t nConstraints, size_t reserve) {
     typename op_t::Allocator alloc;
     storeLevel = 0;
     weightsSize = nPos;
@@ -26,6 +29,11 @@ AbsNeighbourJoining()::Profile::Profile(int64_t nPos, int64_t nConstraints) {
         nOff = new int64_t[nConstraints]();
     }
     reset();
+    if (reserve) {
+        vectors = alloc.allocate(reserve);
+        vectorsSize = reserve;
+        scratch = true;
+    }
 }
 
 AbsNeighbourJoining()::Profile::Profile(int64_t nPos, int64_t nConstraints, uintptr_t &mem, uintptr_t vmen, bool test) {
@@ -91,11 +99,17 @@ AbsNeighbourJoining()::Profile::~Profile() {
             delete[] nOff;
         }
     }
+    scratch = false;
     reset();
 }
 
 AbsNeighbourJoining(void)::Profile::setVectorSize(size_t n, numeric_t val, bool fixed) {
     assert(storeLevel != -1);
+    if (scratch) {
+        assert(n <= vectorsSize);
+        std::fill_n(vectors, n, val);
+        return;
+    }
     typename op_t::Allocator alloc;
     if (storeLevel == 2) {
         DynDiskMemory *disk = (DynDiskMemory * ) * (((uintptr_t *) codes) - 1);
@@ -128,6 +142,9 @@ AbsNeighbourJoining(void)::Profile::resizeVector(size_t n) {
     assert(vectors != nullptr);
     assert(storeLevel != -1);
     assert(n <= vectorsSize);
+    if (scratch) {
+        return;
+    }
     typename op_t::Allocator alloc;
     if (storeLevel == 2) {
         DynDiskMemory *disk = (DynDiskMemory * ) * (((uintptr_t *) codes) - 1);
@@ -174,19 +191,14 @@ AbsNeighbourJoining(void)::Profile::reset() {
 }
 
 AbsNeighbourJoining()::Rates::Rates(int64_t nRateCategories, int64_t nPos) {
-    assert(nRateCategories >= 0);
-    if (nRateCategories > 0) {
-        rates.resize(nRateCategories, 1.0);
-        ratecat.resize(nPos, 0);
-    }
+    reset(nRateCategories, nPos);
 }
 
 AbsNeighbourJoining(void)::Rates::reset(int64_t nRateCategories, int64_t nPos) {
     assert(nRateCategories >= 0);
-    rates.clear();
-    ratecat.clear();
-    rates.resize(nRateCategories, 1.0);
-    ratecat.resize(nPos, 0);
+    rates.assign(nRateCategories, 1.0);
+    ratecat.assign(nRateCategories ? nPos : 0, 0);
+    active.assign(nRateCategories ? 1 : 0, 0);
 }
 
 AbsNeighbourJoining()::TopHits::TopHits() {}
@@ -201,6 +213,13 @@ AbsNeighbourJoining()::TopHits::TopHits(const Options &options, int64_t _maxnode
     topHitsLists.resize(maxnodes, {{}, -1, 0});
     seen.resize(maxnodes, false);
     candidates.reserve(m);
+    scan.reserve(maxnodes);
+    inVisible.resize(maxnodes);
+    workers.resize(options.threads);
+    for (auto &worker : workers) {
+        worker.combined.reserve(3 * m);
+        worker.unique.reserve(3 * m);
+    }
     visible.resize(maxnodes, {-1, (numeric_t) 1e20});
     int64_t nTopVisible = (int64_t) (0.5 + options.topvisibleMult * m);
     topvisible.resize(nTopVisible, -1);
@@ -217,6 +236,7 @@ NeighbourJoining(Options &options, std::ostream &log, ProgressReport &progressRe
                                                            options(options),
                                                            progressReport(progressReport),
                                                            counters(options.threads),
+                                                           mlWorkers(options.threads),
                                                            nSeqs((int64_t) seqs.size()),
                                                            nCodeSize(alignsz(options.nCodes,
                                                                              op_t::ALIGNMENT / sizeof(numeric_t))),
@@ -783,10 +803,9 @@ outProfile(Profile &out, std::vector<Profile_t> &_profiles, int64_t nProfiles) {
                 out.weights[i] = (numeric_t) 1e-20; // always store a vector
             }
             normalizeFreq(out.vectors + i * nCodeSize);
-        }
-        #pragma omp barrier
-        if (distanceMatrix) {
-            setCodeDist(out, /*shared*/true);
+            if (distanceMatrix) {
+                setCodeDist(out, i);
+            }
         }
 
         #pragma omp for schedule(static)
@@ -859,30 +878,27 @@ AbsNeighbourJoining(void)::normalizeFreq(numeric_t freq[], DistanceMatrix <Preci
     }
 }
 
-AbsNeighbourJoining(void)::setCodeDist(Profile &profile, bool shared) {
-    if (shared) {
-        #pragma omp for schedule(static)
-        for (int64_t i = 0; i < nPos; i++) {
-            int64_t iFreq = i; // the shared outprofile has one dense vector per column
-            numeric_t *f = getFreq(profile, i, iFreq);
-            assert(f != nullptr);
-            for (int k = 0; k < options.nCodes; k++) {
-                profile.codeDist[i * options.nCodes + k] = profileDistPiece(profile.codes[i], k, f, nullptr, nullptr);
-            }
+AbsNeighbourJoining(void)::setCodeDist(Profile &profile, int64_t site) {
+    const numeric_t *f = profile.vectors + site * nCodeSize;
+    numeric_t *dist = profile.codeDist + site * options.nCodes;
+    const auto &rot = distanceMatrix.eigeninv;
+    const auto &eigen = distanceMatrix.eigenval;
+    // Vectorize across codes, using the transpose of codeFreq to read contiguous
+    // rows. For each code, keep the exact four-lane fold of ProfileReductions.
+    if (options.nCodes == 20) {
+        #pragma omp simd
+        for (int k = 0; k < 20; ++k) {
+            auto term = [&](int j) { return (f[j] * rot[j][k]) * eigen[j]; };
+            auto lane = [&](int j) {
+                return ((term(j) + term(j + 8)) + (term(j + 4) + term(j + 12))) + term(j + 16);
+            };
+            dist[k] = (lane(0) + lane(2)) + (lane(1) + lane(3));
         }
     } else {
-        if (profile.codeDistSize == 0) {
-            profile.setCodeDistSize(nPos * options.nCodes);
+        for (int k = 0; k < options.nCodes; ++k) {
+            dist[k] = operations.vector_multiply3_sum(profile.vectors + site * nCodeSize,
+                                                     distanceMatrix.codeFreq[k], distanceMatrix.eigenval, options.nCodes);
         }
-        int64_t iFreq = 0;
-        for (int64_t i = 0; i < nPos; i++) {
-            numeric_t *f = getFreq(profile, i, iFreq);
-
-            for (int k = 0; k < options.nCodes; k++) {
-                profile.codeDist[i * options.nCodes + k] = profileDistPiece(profile.codes[i], k, f, nullptr, nullptr);
-            }
-        }
-        assert(iFreq == profile.nVectors);
     }
 }
 
@@ -971,6 +987,9 @@ AbsNeighbourJoining(void)::updateOutProfile(Profile &out, Profile &old1, Profile
 
         /* And renormalize */
         normalizeFreq(fOut);
+        if (distanceMatrix) {
+            setCodeDist(out, i);
+        }
 
         if (options.verbose > 2 && i < 3) {
             log << strformat("Updated out-profile position %" PRId64 " weight %f (mult %f)",
@@ -987,9 +1006,6 @@ AbsNeighbourJoining(void)::updateOutProfile(Profile &out, Profile &old1, Profile
     assert(iFreq1 == old1.nVectors);
     assert(iFreq2 == old2.nVectors);
     assert(iFreqNew == _new.nVectors);
-    if (distanceMatrix) {
-        setCodeDist(out);
-    }
 
     /* update constraints -- note in practice this should be a no-op */
     for (int64_t i = 0; i < nCons; i++) {
@@ -1122,9 +1138,9 @@ AbsNeighbourJoining(double)::SHSupport(const std::vector<int64_t> &col, double l
     double delta2 = loglk[0] - loglk[2];
     double delta = delta1 < delta2 ? delta1 : delta2;
 
-    std::vector<double> siteloglk(3 * nPos);
-    for (int i = 0; i < 3 * nPos; i++) {
-        siteloglk[i] = std::log(site_likelihoods[i]);
+    // The split's site likelihoods have no other consumers after bootstrapping.
+    for (double &lk : site_likelihoods) {
+        lk = std::log(lk);
     }
 
     int64_t nSupport = 0;
@@ -1136,7 +1152,7 @@ AbsNeighbourJoining(double)::SHSupport(const std::vector<int64_t> &col, double l
         for (int64_t j = 0; j < nPos; j++) {
             int64_t pos = col[iBoot * nPos + j];
             for (int i = 0; i < 3; i++) {
-                resampled[i] += siteloglk[i * nPos + pos];
+                resampled[i] += site_likelihoods[i * nPos + pos];
             }
         }
         int iBest = 0;
@@ -1157,24 +1173,68 @@ AbsNeighbourJoining(double)::SHSupport(const std::vector<int64_t> &col, double l
 }
 
 AbsNeighbourJoining(void)::profileDist(Profile &profile1, Profile &profile2, Besthit &hit) {
-    double top = 0;
-    double denom = 0;
-    int64_t iFreq1 = 0;
-    int64_t iFreq2 = 0;
-    for (int64_t i = 0; i < nPos; i++) {
-        numeric_t *f1 = getFreq(profile1, i, iFreq1);
-        numeric_t *f2 = getFreq(profile2, i, iFreq2);
-        if (profile1.weights[i] > 0 && profile2.weights[i] > 0) {
-            double weight = profile1.weights[i] * profile2.weights[i];
-            denom += weight;
-            double piece = profileDistPiece(profile1.codes[i], profile2.codes[i], f1, f2,
-                                            (profile2.codeDistSize == 0 ?
-                                             nullptr : &profile2.codeDist[i * options.nCodes]));
-            top += weight * piece;
+    double top = 0, denom = 0;
+    const bool matrix = distanceMatrix;
+    const int n = options.nCodes;
+    if (profile1.nVectors == 0 && profile2.nVectors == 0) {
+        for (int64_t i = 0; i < nPos; ++i) {
+            const numeric_t w1 = profile1.weights[i], w2 = profile2.weights[i];
+            if ((w1 > 0) & (w2 > 0)) {
+                const double weight = w1 * w2;
+                denom += weight;
+                const int a = profile1.codes[i], b = profile2.codes[i];
+                top += weight * (matrix ? (double) distanceMatrix.distances[a][b] : (double) (a != b));
+            }
         }
+    } else if (matrix && profile1.nVectors == nPos && profile2.nVectors == nPos) {
+        // Dense profiles have exactly one vector at every position.
+        for (int64_t i = 0; i < nPos; ++i) {
+            const double weight = profile1.weights[i] * profile2.weights[i];
+            denom += weight;
+            top += weight * operations.vector_multiply3_sum(profile1.vectors + i * nCodeSize,
+                                                           profile2.vectors + i * nCodeSize,
+                                                           distanceMatrix.eigenval, n);
+        }
+    } else if (matrix && (profile1.nVectors == nPos || profile2.nVectors == nPos)) {
+        // Only the sparse side has gaps or packed vectors. The dense outprofile
+        // also caches its distance to each code for this common NJ operation.
+        const bool denseFirst = profile1.nVectors == nPos;
+        Profile &dense = denseFirst ? profile1 : profile2;
+        Profile &sparse = denseFirst ? profile2 : profile1;
+        const bool cached = !denseFirst && dense.codeDistSize;
+        int64_t j = 0;
+        for (int64_t i = 0; i < nPos; ++i) {
+            if (sparse.weights[i] > 0) {
+                const double weight = profile1.weights[i] * profile2.weights[i];
+                denom += weight;
+                const int code = sparse.codes[i];
+                if (cached && code != NOCODE) {
+                    top += weight * dense.codeDist[i * n + code];
+                } else {
+                    numeric_t *f = code == NOCODE ? sparse.vectors + j++ * nCodeSize
+                                                 : distanceMatrix.codeFreq[code];
+                    numeric_t *d = dense.vectors + i * nCodeSize;
+                    top += weight * operations.vector_multiply3_sum(denseFirst ? d : f, denseFirst ? f : d,
+                                                                   distanceMatrix.eigenval, n);
+                }
+            }
+        }
+        assert(j == sparse.nVectors);
+    } else {
+        int64_t iFreq1 = 0, iFreq2 = 0;
+        for (int64_t i = 0; i < nPos; ++i) {
+            numeric_t *f1 = getFreq(profile1, i, iFreq1);
+            numeric_t *f2 = getFreq(profile2, i, iFreq2);
+            if (profile1.weights[i] > 0 && profile2.weights[i] > 0) {
+                const double weight = profile1.weights[i] * profile2.weights[i];
+                denom += weight;
+                const double piece = profileDistPiece(profile1.codes[i], profile2.codes[i], f1, f2, nullptr);
+                top += weight * piece;
+            }
+        }
+        assert(iFreq1 == profile1.nVectors);
+        assert(iFreq2 == profile2.nVectors);
     }
-    assert(iFreq1 == profile1.nVectors);
-    assert(iFreq2 == profile2.nVectors);
 
     hit.weight = denom > 0 ? denom : 0.01; /* 0.01 is an arbitrarily low value of weight (normally >>1) */
     hit.dist = denom > 0 ? top / denom : 1;
@@ -1186,15 +1246,16 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
     double loglk = 0.0;        /* stores underflow of lk during the loop over positions */
 
     assert(!rates.rates.empty());
-    std::vector<numeric_t, typename op_t::Allocator> expeigenRates;
+    auto &work = mlScratch();
+    auto &expeigenRates = work.eigen1;
     if (transmat) {
         expEigenRates(length, expeigenRates);
     }
 
     if (!transmat) {    /* Jukes-Cantor */
         assert (options.nCodes == 4);
-        std::vector<double> pSame;
-        std::vector<double> pDiff;
+        auto &pSame = work.same1;
+        auto &pDiff = work.diff1;
 
         pSameVector(length, pSame);
         pDiffVector(pSame, pDiff);
@@ -1334,6 +1395,7 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
                 fA = &transmat.codeFreq[(int) p1.codes[i]][0];
             }
             if (wA > 0.0 && wA < 1.0) {
+                #pragma omp simd
                 for (int j = 0; j < 20; j++) {
                     fAmix[j] = wA * fA[j] + (1.0 - wA) * fGap[j];
                 }
@@ -1343,6 +1405,7 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
                 fB = &transmat.codeFreq[(int) p2.codes[i]][0];
             }
             if (wB > 0.0 && wB < 1.0) {
+                #pragma omp simd
                 for (int j = 0; j < 20; j++) {
                     fBmix[j] = wB * fB[j] + (1.0 - wB) * fGap[j];
                 }
@@ -1438,10 +1501,76 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
     return (loglk);
 }
 
+// A branch-length search scores the same pair at many lengths. Resolve
+// packed frequencies and remove double gaps once per search. The pointers
+// are valid until the next posterior is written, when preparePair runs again.
+AbsNeighbourJoining(void)::preparePair(QuartetOpt &qo, Profile &a, Profile &b) {
+    qo.pair1 = &a;
+    qo.pair2 = &b;
+    qo.prepared = nullptr;
+    if (!transmat || options.nCodes != 20) {
+        return;
+    }
+
+    auto &work = mlScratch();
+    work.pair.clear();
+    work.pair.reserve(nPos);
+    int64_t ia = 0, ib = 0;
+    for (int64_t i = 0; i < nPos; ++i) {
+        const numeric_t wa = a.weights[i], wb = b.weights[i];
+        if (!wa && !wb && a.codes[i] == NOCODE && b.codes[i] == NOCODE) {
+            continue;
+        }
+        if ((wa > 0 && wa < 1) || (wb > 0 && wb < 1)) {
+            return; // Fractional profiles require gap mixing in pairLogLk.
+        }
+        numeric_t *fa = getFreq(a, i, ia);
+        numeric_t *fb = getFreq(b, i, ib);
+        work.pair.push_back({fa ? fa : transmat.codeFreq[(int) a.codes[i]],
+                             fb ? fb : transmat.codeFreq[(int) b.codes[i]], rates.ratecat[i] * nCodeSize});
+    }
+    qo.prepared = &work;
+}
+
+AbsNeighbourJoining(double)::preparedPairLogLk(QuartetOpt &qo, double length) {
+    auto &work = *qo.prepared;
+    // Only amino-acid branch searches use this cache. Their transition
+    // matrix is fixed, and setMLRates invalidates entries before a CAT change.
+    const size_t width = nCodeSize * rates.rates.size();
+    uint64_t bits;
+    std::memcpy(&bits, &length, sizeof(bits));
+    const size_t slot = (((bits ^ (bits >> 32)) * UINT64_C(11400714819323198485)) >> 48) % MLScratch::slots;
+    work.multipliers.resize(MLScratch::slots * width);
+    numeric_t *table = work.multipliers.data() + slot * width;
+    if (work.length[slot] != length) {
+        fillEigenRates(length, table);
+        work.length[slot] = length;
+    }
+    double lk = 1.0, loglk = 0;
+    for (const auto &site : work.pair) {
+        const numeric_t term = operations.vector_multiply3_sum(table + site.rateOffset, site.a, site.b, 20);
+        if (!(term > 0)) {
+            // Preserve the detailed numerical diagnostics of the general path.
+            return pairLogLk(*qo.pair1, *qo.pair2, length, nullptr);
+        }
+        lk *= term;
+        while (lk < Constants::LkUnderflow) {
+            lk *= Constants::LkUnderflowInv;
+            loglk -= Constants::LogLkUnderflow;
+        }
+        while (lk > Constants::LkUnderflowInv) {
+            lk *= Constants::LkUnderflow;
+            loglk += Constants::LogLkUnderflow;
+        }
+    }
+    debug().nLkCompute++;
+    return loglk + std::log(lk);
+}
+
 AbsNeighbourJoining(double)::pairNegLogLk(double x, QuartetOpt &qo) {
     assert(qo.pair1 != nullptr && qo.pair2 != nullptr);
     qo.nEval++;
-    double loglk = pairLogLk(*qo.pair1, *qo.pair2, x, /*site_lk*/nullptr);
+    double loglk = qo.prepared ? preparedPairLogLk(qo, x) : pairLogLk(*qo.pair1, *qo.pair2, x, nullptr);
     assert(loglk < 1e100);
     if (options.verbose > 5) {
         log << strformat("PairLogLk(%.4f) =  %.4f", x, loglk) << std::endl;
@@ -1457,8 +1586,14 @@ AbsNeighbourJoining(void)::correctedPairDistances(Profile *_profiles[], int nPro
     for (int iHit = 0, i = 0; i < nProfiles; i++) {
         for (int j = i + 1; j < nProfiles; j++, iHit++) {
             profileDist(*_profiles[i], *_profiles[j], hit[iHit]);
-            distances[iHit] = hit[iHit].dist;
         }
+    }
+    finishPairDistances(hit, nProfiles, distances);
+}
+
+AbsNeighbourJoining(void)::finishPairDistances(const Besthit hit[], int nProfiles, double distances[6]) {
+    for (int iHit = 0; iHit < nProfiles * (nProfiles - 1) / 2; ++iHit) {
+        distances[iHit] = hit[iHit].dist;
     }
     if (options.pseudoWeight > 0) {
         /* Estimate the prior distance */
@@ -1594,7 +1729,8 @@ AbsNeighbourJoining(void)::seqDist(char codes1[], char codes2[], Besthit &hit) {
     double top = 0;        /* summed over positions */
     int64_t nUse = 0;
     if (!distanceMatrix) {
-        int nDiff = 0;
+        int64_t nDiff = 0;
+        #pragma omp simd reduction(+:nUse,nDiff)
         for (int64_t i = 0; i < nPos; i++) {
             if (codes1[i] != NOCODE && codes2[i] != NOCODE) {
                 nUse++;
@@ -1649,7 +1785,7 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
         }
     }
 
-    QuartetOpt qopt = {/*nEval*/0, /*pair1*/nullptr, /*pair2*/nullptr};
+    QuartetOpt qopt;
     double f2x, negloglk;
 
     if (pStarTest != nullptr) {
@@ -1659,13 +1795,13 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
     /* First optimize internal branch, then branch to A, B, C, D, in turn
        May use star test to quit after internal branch
      */
-    Profile AB(nPos, /*nConstraints*/0);
-    Profile CD(nPos, /*nConstraints*/0);
+    auto &work = mlScratch();
+    Profile &AB = work.ab;
+    Profile &CD = work.cd;
 
     posteriorProfile(AB, pA, pB, branch_lengths[LEN_A], branch_lengths[LEN_B]);
     posteriorProfile(CD, pC, pD, branch_lengths[LEN_C], branch_lengths[LEN_D]);
-    qopt.pair1 = &AB;
-    qopt.pair2 = &CD;
+    preparePair(qopt, AB, CD);
     branch_lengths[LEN_I] = onedimenmin(
             /*xmin*/options.MLMinBranchLength,
             /*xguess*/branch_lengths[LEN_I],
@@ -1688,10 +1824,9 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
         }
     }
     {
-        Profile BCD(nPos, /*nConstraints*/0);
+        Profile &BCD = work.triplet;
         posteriorProfile(BCD, pB, CD, branch_lengths[LEN_B], branch_lengths[LEN_I]);
-        qopt.pair1 = &pA;
-        qopt.pair2 = &BCD;
+        preparePair(qopt, pA, BCD);
         branch_lengths[LEN_A] = onedimenmin(
                 /*xmin*/options.MLMinBranchLength,
                 /*xguess*/branch_lengths[LEN_A],
@@ -1704,10 +1839,9 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
                 /*OUT*/f2x);
     }
     {
-        Profile ACD(nPos, /*nConstraints*/0);
+        Profile &ACD = work.triplet;
         posteriorProfile(ACD, pA, CD, branch_lengths[LEN_A], branch_lengths[LEN_I]);
-        qopt.pair1 = &pB;
-        qopt.pair2 = &ACD;
+        preparePair(qopt, pB, ACD);
         branch_lengths[LEN_B] = onedimenmin(
                 /*xmin*/options.MLMinBranchLength,
                 /*xguess*/branch_lengths[LEN_B],
@@ -1721,10 +1855,9 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
     }
     posteriorProfile(AB, pA, pB, branch_lengths[LEN_A], branch_lengths[LEN_B]);
     {
-        Profile ABD(nPos, /*nConstraints*/0);
+        Profile &ABD = work.triplet;
         posteriorProfile(ABD, AB, pD, branch_lengths[LEN_I], branch_lengths[LEN_D]);
-        qopt.pair1 = &pC;
-        qopt.pair2 = &ABD;
+        preparePair(qopt, pC, ABD);
         branch_lengths[LEN_C] = onedimenmin(
                 /*xmin*/options.MLMinBranchLength,
                 /*xguess*/branch_lengths[LEN_C],
@@ -1737,10 +1870,9 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
                 /*OUT*/f2x);
     }
 
-    Profile ABC(nPos, /*nConstraints*/0);
+    Profile &ABC = work.triplet;
     posteriorProfile(ABC, AB, pC, branch_lengths[LEN_I], branch_lengths[LEN_C]);
-    qopt.pair1 = &pD;
-    qopt.pair2 = &ABC;
+    preparePair(qopt, pD, ABC);
     branch_lengths[LEN_D] = onedimenmin(
             /*xmin*/options.MLMinBranchLength,
             /*xguess*/branch_lengths[LEN_D],
@@ -1780,7 +1912,8 @@ AbsNeighbourJoining(double)::MLQuartetOptimize(Profile &pA, Profile &pB, Profile
 }
 
 AbsNeighbourJoining(double)::MLPairOptimize(Profile &pA, Profile &pB, double *branch_length) {
-    QuartetOpt qopt = {/*nEval*/0, /*pair1*/&pA, /*pair2*/&pB};
+    QuartetOpt qopt;
+    preparePair(qopt, pA, pB);
     double f2x, negloglk;
     *branch_length = onedimenmin(/*xmin*/options.MLMinBranchLength,
             /*xguess*/*branch_length,
@@ -1992,7 +2125,7 @@ AbsNeighbourJoining(void)::rootSiblings(int64_t node, /*OUT*/int64_t sibs[2]) {
 
 AbsNeighbourJoining(void)::pSameVector(double length, std::vector<double> &pSame) {
     pSame.resize(rates.rates.size()); /* Value is 1 or 0 so vector operations can not be used*/
-    for (int64_t iRate = 0; iRate < (int64_t) rates.rates.size(); iRate++) {
+    for (int64_t iRate : rates.active) {
         pSame[iRate] = 0.25 + 0.75 * std::exp((-4.0 / 3.0) * std::abs(length * rates.rates[iRate]));
     }
 }
@@ -2000,7 +2133,7 @@ AbsNeighbourJoining(void)::pSameVector(double length, std::vector<double> &pSame
 
 AbsNeighbourJoining(void)::pDiffVector(std::vector<double> &pSame, std::vector<double> &pDiff) {
     pDiff.resize(rates.rates.size());
-    for (int64_t iRate = 0; iRate < (int64_t) rates.rates.size(); iRate++) {
+    for (int64_t iRate : rates.active) {
         pDiff[iRate] = (1.0 - pSame[iRate]) / 3.0;
     }
 }
@@ -2008,10 +2141,22 @@ AbsNeighbourJoining(void)::pDiffVector(std::vector<double> &pSame, std::vector<d
 AbsNeighbourJoining(void)::
 expEigenRates(double length, std::vector<numeric_t, typename op_t::Allocator> &expeigenRates) {
     expeigenRates.resize(nCodeSize * rates.rates.size());
-    for (int64_t iRate = 0; iRate < (int64_t) rates.rates.size(); iRate++) {
+    fillEigenRates(length, expeigenRates.data());
+}
+
+AbsNeighbourJoining(void)::fillEigenRates(double length, numeric_t *expeigenRates) {
+    numeric_t *minimum = nullptr;
+    for (int64_t iRate : rates.active) {
         double relLen = length * rates.rates[iRate];
         /* very short branch lengths lead to numerical problems so prevent them */
         if (relLen < options.MLMinRelBranchLength) {
+            // Categories clamped to the same length have identical multipliers.
+            numeric_t *row = expeigenRates + iRate * nCodeSize;
+            if (minimum) {
+                std::copy_n(minimum, options.nCodes, row);
+                continue;
+            }
+            minimum = row;
             relLen = options.MLMinRelBranchLength;
         }
 #ifndef NDEBUG
@@ -2057,7 +2202,11 @@ AbsNeighbourJoining(void)::averageProfile(Profile &out, Profile &profile1, Profi
     if (bionjWeight < 0) {
         bionjWeight = 0.5;
     }
-    out.reset();
+    out.nVectors = 0;
+    out.nGaps = 0;
+    if (out.codeDistSize) {
+        out.setCodeDistSize(0);
+    }
 
     for (int64_t i = 0; i < nPos; i++) {
         out.weights[i] = bionjWeight * profile1.weights[i] + (1 - bionjWeight) * profile2.weights[i];
@@ -2077,8 +2226,12 @@ AbsNeighbourJoining(void)::averageProfile(Profile &out, Profile &profile1, Profi
         }
     }
 
-    /* Allocate and set the vectors */
-    out.setVectorSize(out.nVectors * nCodeSize, 0, true);
+    // Matrix profiles overwrite every active element. The unrotated path
+    // adds sparse codes to zero, so it still needs cleared vectors.
+    const size_t required = out.nVectors * nCodeSize;
+    if (!dmat || (!out.scratch && (out.storeLevel == 2 || out.vectorsSize != required))) {
+        out.setVectorSize(required, 0, true);
+    }
 
     debug().nProfileFreqAlloc += out.nVectors;
     debug().nProfileFreqAvoid += nPos - out.nVectors;
@@ -2090,11 +2243,32 @@ AbsNeighbourJoining(void)::averageProfile(Profile &out, Profile &profile1, Profi
         numeric_t *f1 = getFreq(profile1, i, iFreq1);
         numeric_t *f2 = getFreq(profile2, i, iFreq2);
         if (f != nullptr) {
-            if (profile1.weights[i] > 0) {
-                addToFreq(f, profile1.weights[i] * bionjWeight, profile1.codes[i], f1, dmat);
-            }
-            if (profile2.weights[i] > 0) {
-                addToFreq(f, profile2.weights[i] * (1.0 - bionjWeight), profile2.codes[i], f2, dmat);
+            const double a = profile1.weights[i] * bionjWeight;
+            const double b = profile2.weights[i] * (1.0 - bionjWeight);
+            if (dmat) {
+                if (profile1.weights[i] > 0) {
+                    if (!f1) {
+                        f1 = dmat.codeFreq[(int) profile1.codes[i]];
+                    }
+                    operations.vector_multiply_by(f1, a, options.nCodes, f);
+                    if (profile2.weights[i] > 0) {
+                        if (!f2) {
+                            f2 = dmat.codeFreq[(int) profile2.codes[i]];
+                        }
+                        operations.vector_add_mult(f, f2, b, options.nCodes);
+                    }
+                } else {
+                    // A single non-gap code would have been packed as a code.
+                    assert(f2);
+                    operations.vector_multiply_by(f2, b, options.nCodes, f);
+                }
+            } else {
+                if (profile1.weights[i] > 0) {
+                    addToFreq(f, a, profile1.codes[i], f1, dmat);
+                }
+                if (profile2.weights[i] > 0) {
+                    addToFreq(f, b, profile2.codes[i], f2, dmat);
+                }
             }
             normalizeFreq(f, dmat);
         } /* end if computing f */
@@ -2131,28 +2305,50 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
         len2 = options.MLMinBranchLength;
     }
 
-    for (int64_t i = 0; i < nPos; i++) {
-        out.codes[i] = NOCODE;
-        out.weights[i] = 1.0;
+    // Matrix models write exactly one packed vector per non-gap site.
+    // Count before filling to avoid copying a dense profile just to shrink it.
+    std::fill_n(out.codes, nPos, NOCODE);
+    if (transmat) {
+        int64_t count = 0;
+        for (int64_t i = 0; i < nPos; ++i) {
+            const bool gap = p1.codes[i] == NOCODE && p2.codes[i] == NOCODE
+                             && p1.weights[i] == 0 && p2.weights[i] == 0;
+            out.weights[i] = gap ? 0 : 1;
+            count += !gap;
+        }
+        out.nVectors = count;
+    } else {
+        std::fill_n(out.weights, nPos, 1);
+        out.nVectors = nPos;
     }
-
-    out.nVectors = nPos;
-    out.setVectorSize(out.nVectors * nCodeSize, 0, false);
+    const size_t required = out.nVectors * nCodeSize;
+    // Every component is assigned below. Scratch profiles are preallocated,
+    // and repeated rate sweeps leave persistent packed sizes unchanged.
+    if (!out.scratch && (out.storeLevel == 2 || out.vectorsSize != required)) {
+        out.setVectorSize(required, 0, transmat);
+    }
 
     int64_t iFreqOut = 0;
     int64_t iFreq1 = 0;
     int64_t iFreq2 = 0;
-    std::vector<numeric_t, typename op_t::Allocator> expeigenRates1, expeigenRates2;
+    auto &work = mlScratch();
+    auto &expeigenRates1 = work.eigen1;
+    auto &expeigenRates2 = len1 == len2 ? work.eigen1 : work.eigen2;
 
     if (transmat) {
         expEigenRates(len1, expeigenRates1);
-        expEigenRates(len2, expeigenRates2);
+        if (len1 != len2) {
+            expEigenRates(len2, expeigenRates2);
+        }
     }
 
     if (!transmat) {    /* Jukes-Cantor */
         assert(options.nCodes == 4);
 
-        std::vector<double> PSame1, PDiff1, PSame2, PDiff2;
+        auto &PSame1 = work.same1;
+        auto &PDiff1 = work.diff1;
+        auto &PSame2 = work.same2;
+        auto &PDiff2 = work.diff2;
 
         pSameVector(len1, PSame1);
         pDiffVector(PSame1, PDiff1);
@@ -2252,10 +2448,7 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
         numeric_t f1mix[4], f2mix[4];
 
         for (int64_t i = 0; i < nPos; i++) {
-            if (p1.codes[i] == NOCODE && p2.codes[i] == NOCODE && p1.weights[i] == 0 && p2.weights[i] == 0) {
-                /* aligning gap with gap -- just output a gap
-                   out->codes[i] is already set to NOCODE so need not set that */
-                out.weights[i] = 0;
+            if (out.weights[i] == 0) {
                 continue;
             }
             int64_t iRate = rates.ratecat[i];
@@ -2327,10 +2520,7 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
         alignas(op_t::ALIGNMENT) numeric_t f2mix[20];
 
         for (int64_t i = 0; i < nPos; i++) {
-            if (p1.codes[i] == NOCODE && p2.codes[i] == NOCODE && p1.weights[i] == 0 && p2.weights[i] == 0) {
-                /* aligning gap with gap -- just output a gap
-                   out->codes[i] is already set to NOCODE so need not set that */
-                out.weights[i] = 0;
+            if (out.weights[i] == 0) {
                 continue;
             }
             int64_t iRate = rates.ratecat[i];
@@ -2338,13 +2528,13 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
             numeric_t *expeigen2 = &expeigenRates2[iRate * nCodeSize];
             numeric_t *f1 = getFreq(p1, i, iFreq1);
             numeric_t *f2 = getFreq(p2, i, iFreq2);
-            numeric_t *fOut = getFreq(out, i, iFreqOut);
-            assert(fOut != nullptr);
+            numeric_t *fOut = out.vectors + nCodeSize * iFreqOut++;
 
             if (f1 == nullptr) {
                 f1 = &transmat.codeFreq[(int) p1.codes[i]][0]; /* codeFreq includes an entry for NOCODE */
                 double w = p1.weights[i];
                 if (w > 0.0 && w < 1.0) {
+                    #pragma omp simd
                     for (int j = 0; j < 20; j++) {
                         f1mix[j] = w * f1[j] + (1.0 - w) * fGap[j];
                     }
@@ -2355,6 +2545,7 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
                 f2 = &transmat.codeFreq[(int) p2.codes[i]][0];
                 double w = p2.weights[i];
                 if (w > 0.0 && w < 1.0) {
+                    #pragma omp simd
                     for (int j = 0; j < 20; j++) {
                         f2mix[j] = w * f2[j] + (1.0 - w) * fGap[j];
                     }
@@ -2366,11 +2557,22 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
             operations.vector_multiply(f1, expeigen1, 20, /*OUT*/fMult1);
             operations.vector_multiply(f2, expeigen2, 20, /*OUT*/fMult2);
             alignas(op_t::ALIGNMENT) numeric_t fPost[20];        /* in  unrotated space */
-            for (int j = 0; j < 20; j++) {
-                numeric_t value = operations.vector_dot_product_rot(fMult1, fMult2, &transmat.codeFreq[j][0], 20)
-                                  * transmat.statinv[j];
-                /* Added this logic try to avoid rare numerical problems */
-                fPost[j] = value >= 0 ? value : 0;
+            // Wide double-precision kernels reuse a loaded row for both dot
+            // products. Otherwise vectorize across independent outputs.
+            if (sizeof(numeric_t) == sizeof(double) && op_t::ALIGNMENT >= 32) {
+                for (int j = 0; j < 20; ++j) {
+                    numeric_t value = operations.vector_dot_product_rot(fMult1, fMult2, transmat.codeFreq[j], 20)
+                                      * transmat.statinv[j];
+                    fPost[j] = value >= 0 ? value : 0;
+                }
+            } else {
+                transmat.rotate20(fMult1, transmat.codeFreqT, f1mix);
+                transmat.rotate20(fMult2, transmat.codeFreqT, f2mix);
+                #pragma omp simd
+                for (int j = 0; j < 20; ++j) {
+                    numeric_t value = (f1mix[j] * f2mix[j]) * transmat.statinv[j];
+                    fPost[j] = value >= 0 ? value : 0;
+                }
             }
             double fPostTot = operations.vector_sum(fPost, 20);
             assert(fPostTot > options.fPostTotalTolerance);
@@ -2411,18 +2613,19 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
             } else {
                 /* and finally, divide by stat again & rotate to give the new frequencies */
                 worker.nAAPosteriorExact++;
-                for (int j = 0; j < 20; j++) {
-                    fOut[j] = operations.vector_multiply_sum(fPost, &transmat.eigeninv[j][0], 20);
-                }
+                transmat.rotate20(fPost, transmat.eigeninvT, fOut);
             }
         } /* end loop over position i */
     } else {
         assert(0);            /* illegal nCodes */
     }
 
-    /* Reallocate out->vectors to be the right size */
-    out.nVectors = iFreqOut;
-    out.resizeVector(iFreqOut * nCodeSize); /* try to save space */
+    // Jukes-Cantor can also encode matching characters as simple codes.
+    if (!transmat) {
+        out.nVectors = iFreqOut;
+        out.resizeVector(iFreqOut * nCodeSize);
+    }
+    assert(out.nVectors == iFreqOut);
 
     debug().nProfileFreqAlloc += out.nVectors;
     debug().nProfileFreqAvoid += nPos - out.nVectors;
@@ -3465,28 +3668,68 @@ AbsNeighbourJoining(inline void)::traverseRecomputeMLProfiles(int64_t node) {
     }
 }
 
-AbsNeighbourJoining(void)::recomputeMLProfiles() {
-    if (options.threadsLevel > 0) { //level-1
-        auto traverse = parallelTraverse();
-
-        #pragma omp parallel if(options.verbose <= 1)
-        {
-            for (auto &level: traverse) {
-                #pragma omp for schedule(static, 1)
-                for (int64_t i = 0; i < (int64_t) level.size(); i++) {
-                    int64_t node = level[i];
-                    traverseRecomputeMLProfiles(node);
-
-                }
-            }
+AbsNeighbourJoining(void)::collectLikelihoodNodes(TreeLikelihoodWork &work) {
+    if (nSeqs < 2) {
+        return;
+    }
+    std::vector<ibool> traversal(maxnodes, false);
+    work.nodes.reserve(nSeqs);
+    int64_t node = root;
+    while ((node = traversePostorder(node, traversal, nullptr, root)) >= 0) {
+        if (child[node].nChild >= 2) {
+            work.nodes.push_back(node);
         }
-    } else {
-        std::vector<ibool> traversal(maxnodes, false);
-        int64_t node = root;
-        while ((node = traversePostorder(node, traversal, /*pUp*/nullptr, root)) >= 0) {
+    }
+}
+
+AbsNeighbourJoining(void)::recomputeMLProfiles() {
+    TreeLikelihoodWork work;
+    collectLikelihoodNodes(work);
+    recomputeMLProfiles(work);
+}
+
+AbsNeighbourJoining(void)::recomputeMLProfiles(TreeLikelihoodWork &work) {
+    if (options.threadsLevel == 0 || options.threads == 1 || options.verbose > 1) {
+        for (int64_t node : work.nodes) {
             traverseRecomputeMLProfiles(node);
         }
+        return;
+    }
 
+    // Leaves never change during the sweep. A worker starts with a parent
+    // of leaves, then follows the completed path until it needs its sibling.
+    if (!work.pending) {
+        work.pending.reset(new std::atomic<int>[maxnodes]);
+    }
+    work.ready.clear();
+    for (int64_t node : work.nodes) {
+        const auto &c = child[node];
+        if (c.nChild != 2) {
+            continue; // a three-way root has no profile
+        }
+        const int needs = (child[c.child[0]].nChild == 2) + (child[c.child[1]].nChild == 2);
+        if (needs == 0) {
+            work.ready.push_back(node);
+        } else {
+            work.pending[node].store(needs, std::memory_order_relaxed);
+        }
+    }
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (int64_t i = 0; i < (int64_t) work.ready.size(); ++i) {
+        int64_t node = work.ready[i];
+        while (true) {
+            traverseRecomputeMLProfiles(node);
+            if (node == root) {
+                break;
+            }
+            node = parent[node];
+            // Publish the child profile. Only the last child proceeds, in
+            // the same left/right argument order as serial postorder.
+            if (child[node].nChild != 2 ||
+                work.pending[node].fetch_sub(1, std::memory_order_acq_rel) != 1) {
+                break;
+            }
+        }
     }
 }
 
@@ -3653,6 +3896,117 @@ AbsNeighbourJoining(void)::fastNJSearch(int64_t nActive, std::vector<Besthit> &b
     }
 }
 
+AbsNeighbourJoining(void)::compactLeaf(int64_t node, const double lookup[][NOCODE + 1],
+                                       std::vector<LeafSite> &sites) {
+    sites.clear();
+    const char *codes = profiles[node].codes;
+    for (int64_t i = 0; i < nPos; ++i) {
+        if (codes[i] != NOCODE) {
+            sites.push_back({i, lookup[(int) codes[i]]});
+        }
+    }
+}
+
+AbsNeighbourJoining(inline void)::finishLeafHit(int64_t seed, int64_t other, double top, int64_t used, Besthit &hit) {
+    hit.i = seed;
+    hit.j = other;
+    hit.weight = (double) used;
+    hit.dist = used ? top / (double) used : 1.0;
+    if (nCons) {
+        hit.dist += options.constraintWeight * (double) joinConstraintPenalty(seed, other);
+    }
+    // All leaves still have current out-distances. Keep the same rounding as setCriterion.
+    const double outI = outDistances[seed], outJ = outDistances[other];
+    hit.criterion = hit.dist - (outI + outJ) / (double) (nSeqs - 2);
+}
+
+AbsNeighbourJoining(inline void)::scoreLeaf(int64_t seed, int64_t other, const std::vector<LeafSite> &sites,
+                                            Besthit &hit) {
+    const char *codes = profiles[other].codes;
+    double top = 0;
+    int64_t used = 0;
+    for (const auto &site : sites) {
+        const int code = codes[site.pos];
+        top += site.row[code];
+        used += code != NOCODE;
+    }
+    finishLeafHit(seed, other, top, used, hit);
+}
+
+// The columns within a tile are contiguous. Each lane sums a separate candidate
+// in increasing site order, including double accumulation for float profiles.
+AbsNeighbourJoining(void)::scanLeafTile(int64_t seed, int64_t first, const char *tile,
+                                        const std::vector<LeafSite> &sites, Besthit hits[]) {
+    const int64_t count = std::min<int64_t>(leafTileSize, nSeqs - first);
+    debug().seqOps += count;
+    if (!tile) {
+        for (int64_t j = 0; j < count; ++j) {
+            scoreLeaf(seed, first + j, sites, hits[j]);
+        }
+        return;
+    }
+    alignas(64) double top[leafTileSize] = {};
+    alignas(64) int64_t used[leafTileSize] = {};
+#if defined(__AVX512F__)
+    if (op_t::ALIGNMENT == 64) {
+        __m512d sums[2] = {_mm512_setzero_pd(), _mm512_setzero_pd()};
+        __m512i counts[2] = {_mm512_setzero_si512(), _mm512_setzero_si512()};
+        for (const auto &site : sites) {
+            const char *codes = tile + site.pos * leafTileSize;
+            // Three registers cover the 20 states and a zero entry for the gap.
+            const __m512d a = _mm512_loadu_pd(site.row);
+            const __m512d b = _mm512_loadu_pd(site.row + 8);
+            const __m512d c = _mm512_loadu_pd(site.row + 16);
+            for (int v = 0; v < 2; ++v) {
+                const __m128i packed = _mm_loadl_epi64((const __m128i *) (codes + 8 * v));
+                const __m512i code = _mm512_cvtepu8_epi64(packed);
+                const __m512d ab = _mm512_permutex2var_pd(a, code, b);
+                const __mmask8 high = _mm512_cmpge_epi64_mask(code, _mm512_set1_epi64(16));
+                sums[v] = _mm512_add_pd(sums[v], _mm512_mask_permutexvar_pd(ab, high, code, c));
+                const __mmask8 real = _mm512_cmpneq_epi64_mask(code, _mm512_set1_epi64(MAXCODES));
+                counts[v] = _mm512_mask_add_epi64(counts[v], real, counts[v], _mm512_set1_epi64(1));
+            }
+        }
+        for (int v = 0; v < 2; ++v) {
+            _mm512_store_pd(top + 8 * v, sums[v]);
+            _mm512_store_si512(used + 8 * v, counts[v]);
+        }
+    } else
+#endif
+#if defined(__AVX2__)
+    if (op_t::ALIGNMENT == 32) {
+        __m256d sums[4] = {};
+        __m256i counts[4] = {};
+        for (const auto &site : sites) {
+            const char *codes = tile + site.pos * leafTileSize;
+            __m128i packed = _mm_loadu_si128((const __m128i *) codes);
+            for (int v = 0; v < 4; ++v) {
+                const __m256i code = _mm256_cvtepu8_epi64(packed);
+                packed = _mm_srli_si128(packed, 4);
+                sums[v] = _mm256_add_pd(sums[v], _mm256_i64gather_pd(site.row, code, 8));
+                counts[v] = _mm256_sub_epi64(counts[v], _mm256_cmpgt_epi64(_mm256_set1_epi64x(MAXCODES), code));
+            }
+        }
+        for (int v = 0; v < 4; ++v) {
+            _mm256_store_pd(top + 4 * v, sums[v]);
+            _mm256_store_si256((__m256i *) (used + 4 * v), counts[v]);
+        }
+    } else
+#endif
+    {
+        for (const auto &site : sites) {
+            const char *codes = tile + site.pos * leafTileSize;
+            for (int j = 0; j < leafTileSize; ++j) {
+                top[j] += site.row[(int) codes[j]];
+                used[j] += codes[j] != MAXCODES;
+            }
+        }
+    }
+    for (int64_t j = 0; j < count; ++j) {
+        finishLeafHit(seed, first + j, top[j], used[j], hits[j]);
+    }
+}
+
 AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
     double close = options.tophitsClose;
     if (close < 0) {
@@ -3682,80 +4036,131 @@ AbsNeighbourJoining(void)::setAllLeafTopHits(TopHits &tophits) {
     /* For each seed, save its top 2*m hits and then look for close neighbors */
     assert(2 * tophits.m <= (int64_t) nSeqs);
     int64_t nHasTopHits = 0;
-    std::vector<Besthit> besthitsSeed(nSeqs);
-    for (int64_t iSeed = 0; iSeed < (int64_t) nSeqs; iSeed++) {
-        if (options.verbose > 0 && iSeed % 100 == 0) {
-            progressReport.print("Top hits for %6" PRId64 " of %6" PRId64 " seqs (at seed %6" PRId64 ")",
-                                 nHasTopHits, (int64_t) nSeqs, iSeed);
-        }
-        int64_t seed = seeds[iSeed];
-        if (!tophits.topHitsLists[seed].hits.empty()) {
-            continue;
-        }
-        Besthit bestjoin;
-        setBestHit(seed, nSeqs, bestjoin, besthitsSeed.data());
-        // Only the first 2*m entries are ever transferred or inspected.
-        std::partial_sort(besthitsSeed.begin(), besthitsSeed.begin() + 2 * tophits.m,
-                          besthitsSeed.end(), CompareHitsByCriterion());
-        sortSaveBestHits(seed, besthitsSeed, 2 * tophits.m, tophits.m, tophits, false);
-        nHasTopHits++;
+    auto &besthitsSeed = tophits.scan;
+    besthitsSeed.resize(nSeqs);
 
-        double neardist = besthitsSeed[2 * tophits.m - 1].dist * close;
-        double nearweight = 0;
-        for (int64_t iClose = 0; iClose < 2 * tophits.m; iClose++) {
-            nearweight += besthitsSeed[iClose].weight;
+    // Direct scalar lookups use NOCODE. Map it to MAXCODES in the transposed
+    // table so the SIMD lookup needs only 21 entries. Both gap entries are zero.
+    double lookup[MAXCODES][NOCODE + 1] = {};
+    for (int a = 0; a < options.nCodes; ++a) {
+        for (int b = 0; b < options.nCodes; ++b) {
+            lookup[a][b] = distanceMatrix ? (double) distanceMatrix.distances[a][b] : (double) (a != b);
         }
-        nearweight /= 2.0 * tophits.m;
-        nearweight *= 1.0 - 2.0 * neardist / 3.0;
-        double nearcover = 1.0 - neardist / 2.0;
-
-        if (options.verbose > 2) {
-            log << strformat("Distance limit for close neighbors %f weight %f ungapped %" PRId64,
-                             neardist, nearweight, nPos - nGaps[seed]) << std::endl;
-        }
-
-        // Each leaf j occurs once in the seed scan. Workers own distinct lists,
-        // and all transfers finish before we choose the next seed.
-        #pragma omp parallel for schedule(dynamic) if(options.verbose <= 1) reduction(+:nHasTopHits)
-        for (int64_t iClose = 0; iClose < tophits.m; iClose++) {
-            const Besthit &closehit = besthitsSeed[iClose];
-            int64_t closeNode = closehit.j;
-            TopHitsList &list = tophits.topHitsLists[closeNode];
-            if (!list.hits.empty()) {
-                continue;
+    }
+    std::vector<char> tiles;
+    if (!options.diskComputing) {
+        const int64_t nTiles = (nSeqs + leafTileSize - 1) / leafTileSize;
+        tiles.resize(nTiles * nPos * leafTileSize, MAXCODES);
+        #pragma omp parallel for schedule(static)
+        for (int64_t first = 0; first < nSeqs; first += leafTileSize) {
+            char *tile = tiles.data() + first * nPos;
+            for (int64_t j = first; j < std::min(first + leafTileSize, nSeqs); ++j) {
+                const char *codes = profiles[j].codes;
+                for (int64_t i = 0; i < nPos; ++i) {
+                    tile[i * leafTileSize + j - first] = codes[i] == NOCODE ? MAXCODES : codes[i];
+                }
             }
-
-            bool isClose = closehit.dist <= neardist && (closehit.weight >= nearweight ||
-                           closehit.weight >= (nPos - nGaps[closeNode]) * nearcover);
-            bool identical = closehit.dist < 1e-6
-                             && fabs(closehit.weight - (nPos - nGaps[seed])) < 1e-5
-                             && fabs(closehit.weight - (nPos - nGaps[closeNode])) < 1e-5;
-            if (!isClose && !identical && !(options.fastest && iClose < (tophits.q + 1) / 2)) {
-                continue;
+        }
+    }
+    std::vector<LeafSite> seedSites;
+    seedSites.reserve(nPos);
+    for (auto &worker : tophits.workers) {
+        worker.sites.reserve(nPos);
+    }
+    int64_t iSeed = 0, seed = -1;
+    double neardist, nearweight, nearcover;
+    #pragma omp parallel if(options.verbose <= 1)
+    {
+        auto &worker = tophits.workers[omp_get_thread_num()];
+        while (true) {
+            #pragma omp single
+            {
+                seed = -1;
+                while (iSeed < nSeqs) {
+                    if (options.verbose > 0 && iSeed % 100 == 0) {
+                        progressReport.print("Top hits for %6" PRId64 " of %6" PRId64 " seqs (at seed %6" PRId64 ")",
+                                             nHasTopHits, nSeqs, iSeed);
+                    }
+                    const int64_t next = seeds[iSeed++];
+                    if (tophits.topHitsLists[next].hits.empty()) {
+                        seed = next;
+                        compactLeaf(seed, lookup, seedSites);
+                        break;
+                    }
+                }
             }
+            if (seed < 0) {
+                break;
+            }
+            #pragma omp for schedule(static)
+            for (int64_t first = 0; first < nSeqs; first += leafTileSize) {
+                const char *tile = tiles.empty() ? nullptr : tiles.data() + first * nPos;
+                scanLeafTile(seed, first, tile, seedSites, besthitsSeed.data() + first);
+            }
+            #pragma omp single
+            {
+                // Only the first 2*m entries are ever transferred or inspected.
+                std::partial_sort(besthitsSeed.begin(), besthitsSeed.begin() + 2 * tophits.m,
+                                  besthitsSeed.end(), CompareHitsByCriterion());
+                sortSaveBestHits(seed, besthitsSeed, 2 * tophits.m, tophits.m, tophits, false);
+                nHasTopHits++;
 
-            bool second = options.useTopHits2nd && iClose < tophits.q && (isClose || identical);
-            int64_t nUse = 2 * tophits.m;
-            if (second) {
-                nUse = std::min(tophits.q * options.tophits2Safety, nUse);
-                debug().nClose2Used++;
-                list.hitSource = seed;
-            } else {
-                debug().nCloseUsed++;
+                neardist = besthitsSeed[2 * tophits.m - 1].dist * close;
+                nearweight = 0;
+                for (int64_t iClose = 0; iClose < 2 * tophits.m; iClose++) {
+                    nearweight += besthitsSeed[iClose].weight;
+                }
+                nearweight /= 2.0 * tophits.m;
+                nearweight *= 1.0 - 2.0 * neardist / 3.0;
+                nearcover = 1.0 - neardist / 2.0;
                 if (options.verbose > 2) {
-                    #pragma omp critical
-                    {
+                    log << strformat("Distance limit for close neighbors %f weight %f ungapped %" PRId64,
+                                     neardist, nearweight, nPos - nGaps[seed]) << std::endl;
+                }
+            }
+
+            // Each leaf occurs once in the seed scan. Finish every transfer
+            // before selecting another seed.
+            #pragma omp for schedule(dynamic) reduction(+:nHasTopHits)
+            for (int64_t iClose = 0; iClose < tophits.m; iClose++) {
+                const Besthit &closehit = besthitsSeed[iClose];
+                int64_t closeNode = closehit.j;
+                TopHitsList &list = tophits.topHitsLists[closeNode];
+                if (!list.hits.empty()) {
+                    continue;
+                }
+
+                bool isClose = closehit.dist <= neardist && (closehit.weight >= nearweight ||
+                               closehit.weight >= (nPos - nGaps[closeNode]) * nearcover);
+                bool identical = closehit.dist < 1e-6
+                                 && fabs(closehit.weight - (nPos - nGaps[seed])) < 1e-5
+                                 && fabs(closehit.weight - (nPos - nGaps[closeNode])) < 1e-5;
+                if (!isClose && !identical && !(options.fastest && iClose < (tophits.q + 1) / 2)) {
+                    continue;
+                }
+
+                bool second = options.useTopHits2nd && iClose < tophits.q && (isClose || identical);
+                int64_t nUse = 2 * tophits.m;
+                if (second) {
+                    nUse = std::min(tophits.q * options.tophits2Safety, nUse);
+                    debug().nClose2Used++;
+                    list.hitSource = seed;
+                } else {
+                    debug().nCloseUsed++;
+                    if (options.verbose > 2) {
                         log << strformat("Near neighbor %" PRId64
                                          " (rank %" PRId64 " weight %f ungapped %" PRId64 " %" PRId64 ")",
                                          closeNode, iClose, closehit.weight, nPos - nGaps[seed],
                                          nPos - nGaps[closeNode]) << std::endl;
                     }
                 }
+                auto &neighbors = worker.combined;
+                neighbors.resize(nUse);
+                compactLeaf(closeNode, lookup, worker.sites);
+                transferBestHits(nSeqs, closeNode, besthitsSeed, nUse, neighbors.data(), &worker.sites);
+                sortSaveBestHits(closeNode, neighbors, nUse, second ? tophits.q : tophits.m, tophits);
+                nHasTopHits++;
             }
-            std::vector<Besthit> neighbors(nUse);
-            transferBestHits(nSeqs, closeNode, besthitsSeed, nUse, neighbors.data(), true);
-            sortSaveBestHits(closeNode, neighbors, nUse, second ? tophits.q : tophits.m, tophits);
-            nHasTopHits++;
         }
     }
 
@@ -3978,15 +4383,20 @@ AbsNeighbourJoining(void)::getBestFromTopHits(int64_t iNode, int64_t nActive, To
     setOutDistance(iNode, nActive);
     auto &candidates = tophits.candidates;
     candidates.clear();
+    int64_t updates = 0;
+    const int64_t staleLimit = nActive + (int64_t) (nActive * options.staleOutLimit);
     for (Hit &hit : l.hits) {
         Besthit bh;
         hitToBestHit(iNode, hit, bh);
         if (updateBestHit(nActive, bh, false) && !tophits.seen[bh.j]) {
             tophits.seen[bh.j] = true;
             candidates.push_back(bh);
+            updates += bh.dist == (numeric_t) -1e20 || nOutDistActive[bh.j] > staleLimit;
         }
     }
-    #pragma omp parallel for schedule(static)
+    // Only changed ancestors and stale partners need a full scan of the alignment.
+    // Gate on that work, not the many cheap criterion-only updates.
+    #pragma omp parallel for schedule(static) if(updates * nPos >= 2048)
     for (int64_t k = 0; k < (int64_t) candidates.size(); k++) {
         Besthit &bh = candidates[k];
         if (bh.dist == (numeric_t) -1e20) {
@@ -4026,22 +4436,24 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
         assert(!lChild[i]->hits.empty());
     }
     int64_t nCombined = lChild[0]->hits.size() + lChild[1]->hits.size();
-    std::vector<Besthit> combinedList(nCombined);
+    auto &combinedList = tophits.workers.front().combined;
+    combinedList.resize(nCombined);
     hitsToBestHits(lChild[0]->hits, child[newnode].child[0], combinedList.data());
     hitsToBestHits(lChild[1]->hits, child[newnode].child[1], combinedList.data() + lChild[0]->hits.size());
     /* UniqueBestHits() replaces children (used in the calls to HitsToBestHits)
        with active ancestors, so all distances & criteria will be recomputed */
-    std::vector<Besthit> uniqueList;
+    auto &uniqueList = tophits.workers.front().unique;
+    uniqueList.clear();
     // The new node is the common endpoint of every pair after deduplication.
     // Publish its out-distance before workers evaluate the distinct partners.
     setOutDistance(newnode, nActive);
     uniqueBestHits(nActive, combinedList, uniqueList);
     int64_t nUnique = uniqueList.size();
 
-    combinedList.clear();
-    combinedList.reserve(0);
-
-    /* Forget the top-hit lists of the joined nodes */
+    // A child no longer needs its storage. Reuse the larger list for the join.
+    const int reuse = lChild[1]->hits.capacity() > lChild[0]->hits.capacity() ? 1 : 0;
+    lNew.hits.swap(lChild[reuse]->hits);
+    lNew.hits.clear();
     for (int i = 0; i < 2; i++) {
         lChild[i]->hits.clear();
     }
@@ -4095,7 +4507,8 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
             assert(lSource.hitSource < 0);
             assert(!lSource.hits.empty());
             int64_t nMerge = (int64_t) lSource.hits.size() + nUnique + 1;
-            std::vector<Besthit> mergeList(uniqueList); /* Copy */
+            auto &mergeList = combinedList;
+            mergeList.assign(uniqueList.begin(), uniqueList.end());
             mergeList.resize(nMerge);
 
             int64_t iMerge = nUnique;
@@ -4114,9 +4527,6 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
 
             uniqueBestHits(nActive, mergeList, uniqueList);
             nUnique = uniqueList.size();
-
-            mergeList.clear();
-            mergeList.reserve(0);
 
             assert(nUnique > 0);
             bUseUnique = nUnique >= (int64_t) (0.5 + tophits.m * options.tophitsRefresh);
@@ -4161,7 +4571,7 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
         /* ensure all out-distances are up to date ahead of time
            to avoid any data overwriting issues.
         */
-        #pragma omp parallel for schedule(dynamic) if(options.verbose <= 1)
+        #pragma omp parallel for schedule(static, 8) if(options.verbose <= 1 && nActive >= 32)
         for (int64_t iNode = 0; iNode < maxnode; iNode++) {
             if (parent[iNode] < 0) {
                 if (options.fastest) {
@@ -4177,7 +4587,8 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
         }
 
         /* exhaustively get the best 2*m hits for newnode, set visible, and save the top m */
-        std::vector<Besthit> allhits(maxnode);
+        auto &allhits = tophits.scan;
+        allhits.resize(maxnode);
         assert(2 * tophits.m <= maxnode);
         Besthit bh;
         setBestHit(newnode, nActive, bh, allhits.data());
@@ -4204,7 +4615,9 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
             l.age = 0;
 
             /* Merge: old hits into 0.nHitsOld and hits from iNode above that */
-            std::vector<Besthit> bothList(3 * tophits.m);
+            auto &worker = tophits.workers[omp_get_thread_num()];
+            auto &bothList = worker.combined;
+            bothList.resize(3 * tophits.m);
             hitsToBestHits(l.hits, iNode, bothList.data()); /* does not compute criterion */
             for (int64_t i = 0; i < nHitsOld; i++) {
                 setCriterion(nActive, bothList[i]);
@@ -4215,9 +4628,10 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
             int64_t nNewHits = l.hitSource >= 0 ? tophits.q : tophits.m;
             assert(nNewHits > 0);
 
-            transferBestHits(nActive, iNode, allhits, 2 * nNewHits, &bothList[nHitsOld], false);
+            transferBestHits(nActive, iNode, allhits, 2 * nNewHits, &bothList[nHitsOld], nullptr);
             /* rely on UniqueBestHits to update dist and/or criterion */
-            std::vector<Besthit> uniqueList2;
+            auto &uniqueList2 = worker.unique;
+            uniqueList2.clear();
             bothList.resize(nHitsOld + 2 * nNewHits);
             uniqueBestHits(nActive, bothList, uniqueList2);
             assert(!uniqueList2.empty());
@@ -4250,7 +4664,7 @@ AbsNeighbourJoining(void)::sortSaveBestHits(int64_t iNode, std::vector<Besthit> 
     assert(nOut > 0);
 
     if (sort) {
-        psort(besthits.begin(), besthits.end(), CompareHitsByCriterion());
+        std::sort(besthits.begin(), besthits.begin() + nIn, CompareHitsByCriterion());
     }
 
     /* First count how many we will save
@@ -4290,7 +4704,7 @@ AbsNeighbourJoining(void)::sortSaveBestHits(int64_t iNode, std::vector<Besthit> 
 }
 
 AbsNeighbourJoining(void)::transferBestHits(int64_t nActive, int64_t iNode, std::vector<Besthit> &oldhits,
-                                            int64_t nOldHits, Besthit newhits[], bool updateDistances) {
+                                            int64_t nOldHits, Besthit newhits[], const std::vector<LeafSite> *sites) {
     assert(iNode >= 0);
     assert(parent[iNode] < 0);
 
@@ -4308,14 +4722,15 @@ AbsNeighbourJoining(void)::transferBestHits(int64_t nActive, int64_t iNode, std:
             newhit.dist = (numeric_t) - 1e20;
             newhit.criterion = (numeric_t) 1e20;
         } else if (newhit.i != oldhit.i || newhit.j != oldhit.j) {
-            if (updateDistances) {
-                setDistCriterion(nActive, newhit);
+            if (sites) {
+                scoreLeaf(iNode, newhit.j, *sites, newhit);
+                debug().seqOps++;
             } else {
                 newhit.dist = (numeric_t) - 1e20;
                 newhit.criterion = (numeric_t) 1e20;
             }
         } else {
-            if (updateDistances) {
+            if (sites) {
                 setCriterion(nActive, newhit);
             } else {
                 newhit.criterion = (numeric_t) 1e20;    /* leave dist alone */
@@ -4438,7 +4853,8 @@ AbsNeighbourJoining(void)::updateTopVisible(int64_t nActive, int64_t iIn, Hit &h
 }
 
 AbsNeighbourJoining(void)::resetTopVisible(int64_t nActive, TopHits &tophits) {
-    std::vector<Besthit> visibleSorted(nActive);
+    auto &visibleSorted = tophits.scan;
+    visibleSorted.resize(nActive);
     int64_t nVisible = 0;        /* #entries in visibleSorted */
     for (int64_t iNode = 0; iNode < maxnode; iNode++) {
         /* skip joins involving stale nodes */
@@ -4453,15 +4869,18 @@ AbsNeighbourJoining(void)::resetTopVisible(int64_t nActive, TopHits &tophits) {
     }
     assert(nVisible > 0);
 
-    psort(visibleSorted.begin(), visibleSorted.begin() + nVisible, CompareHitsByCriterion());
+    // Each visible pair has at most one reverse duplicate. Twice the requested
+    // prefix therefore suffices, including when the list is sparse.
+    const int64_t prefix = std::min<int64_t>(nVisible, 2 * tophits.topvisible.size());
+    std::partial_sort(visibleSorted.begin(), visibleSorted.begin() + prefix,
+                      visibleSorted.begin() + nVisible, CompareHitsByCriterion());
 
     /* Only keep the top m items, and try to avoid duplicating i->j with j->i
        Note that visible(i) -> j does not necessarily imply visible(j) -> i,
        so we store what the pairing was (or -1 for not used yet)
      */
-    std::vector<int64_t> inTopVisible(maxnodes);
-    for (int64_t i = 0; i < maxnodes; i++)
-        inTopVisible[i] = -1;
+    auto &inTopVisible = tophits.inVisible;
+    std::fill(inTopVisible.begin(), inTopVisible.begin() + maxnode, -1);
 
     if (options.verbose > 2) {
         log << strformat("top-hit search: nActive %" PRId64 " nVisible %" PRId64 " considering up to %" PRId64 " items",
@@ -4470,7 +4889,7 @@ AbsNeighbourJoining(void)::resetTopVisible(int64_t nActive, TopHits &tophits) {
 
     /* save the sorted indices in topvisible */
     int64_t iSave = 0;
-    for (int64_t i = 0; i < nVisible && iSave < (int64_t) tophits.topvisible.size(); i++) {
+    for (int64_t i = 0; i < prefix && iSave < (int64_t) tophits.topvisible.size(); i++) {
         Besthit &v = visibleSorted[i];
         if (inTopVisible[v.i] != v.j) { /* not seen already */
             tophits.topvisible[iSave++] = v.i;
@@ -4499,8 +4918,7 @@ AbsNeighbourJoining(void)::uniqueBestHits(int64_t nActive, std::vector<Besthit> 
     for (Besthit &hit : combined) {
         updateBestHit(nActive, hit, false);
     }
-    psort(combined.begin(), combined.end(), CompareHitsByIJ());
-    out.reserve(combined.size());
+    std::sort(combined.begin(), combined.end(), CompareHitsByIJ());
     for (const Besthit &hit : combined) {
         if (hit.i < 0 || hit.j < 0) {
             continue;
@@ -4519,7 +4937,7 @@ AbsNeighbourJoining(void)::uniqueBestHits(int64_t nActive, std::vector<Besthit> 
             setCriterion(nActive, hit);
         }
     };
-    if (omp_in_parallel()) {
+    if (options.threads == 1 || omp_in_parallel() || out.size() * nPos < 4096) {
         for (Besthit &hit : out) {
             score(hit);
         }
@@ -4537,6 +4955,11 @@ AbsNeighbourJoining(typename veryfasttree::NeighbourJoining<Precision, Operation
         double criteria[3]) {
     double d[6];
     correctedPairDistances(profiles4, 4, d);
+    return scoreNNI(profiles4, d, criteria);
+}
+
+AbsNeighbourJoining(typename veryfasttree::NeighbourJoining<Precision, Operations>::NNI)::scoreNNI(
+        Profile *profiles4[4], const double d[6], double criteria[3]) {
     double penalty[3];        /* indexed as nni_t */
     quartetConstraintPenalties(profiles4, penalty);
     criteria[ABvsCD] = d[qAB] + d[qCD] + penalty[ABvsCD];
@@ -4720,7 +5143,7 @@ AbsNeighbourJoining(inline void)::traverseOptimizeAllBranchLengths(int64_t &iDon
                     Profile &pA = *profiles3[i];
                     int b1 = (i + 1) % 3;
                     int b2 = (i + 2) % 3;
-                    Profile pB(nPos, nCons);
+                    Profile &pB = mlScratch().triplet;
                     posteriorProfile(pB, *profiles3[b1], *profiles3[b2], branchlength[nodes[b1]],
                                      branchlength[nodes[b2]]);
                     double len = branchlength[nodes[i]];
@@ -4794,29 +5217,30 @@ AbsNeighbourJoining(inline double)::traverseTreeLogLk(int64_t node, double *site
 }
 
 AbsNeighbourJoining(double)::treeLogLk(double site_loglk[]) {
+    TreeLikelihoodWork work;
+    collectLikelihoodNodes(work);
+    return treeLogLk(site_loglk, work);
+}
+
+AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &work) {
     if (nSeqs < 2) {
         return 0.0;
     }
     // The profiles are read-only here. Evaluate independent pairs in parallel,
     // then fold them in postorder. Each column keeps its own running product
     // across batches, so even the underflow rescaling points are unchanged.
-    std::vector<ibool> traversal(maxnodes, false);
-    std::vector<int64_t> nodes;
-    nodes.reserve(nSeqs);
-    int64_t node = root;
-    while ((node = traversePostorder(node, traversal, nullptr, root)) >= 0) {
-        if (child[node].nChild >= 2) {
-            nodes.push_back(node);
-        }
-    }
+    const auto &nodes = work.nodes;
     const int64_t count = (int64_t) nodes.size();
     const bool parallel = !omp_in_parallel() && options.threadsLevel > 2 && options.verbose <= 1;
-    std::vector<double> contributions(count);
+    auto &contributions = work.contributions;
+    contributions.resize(count);
     // Bound scratch storage independently of the number of nodes in the tree.
     const int64_t batch = site_loglk ? std::min<int64_t>(count, std::max<int64_t>(1, (1 << 20) / nPos)) : count;
-    std::vector<double> rows(site_loglk ? batch * nPos : 0);
-    std::vector<double> product(site_loglk ? nPos : 0, 1.0);
+    auto &rows = work.rows;
+    auto &product = work.product;
     if (site_loglk) {
+        rows.resize(batch * nPos);
+        product.assign(nPos, 1.0);
         std::fill_n(site_loglk, nPos, 0.0);
     }
 
@@ -4858,7 +5282,7 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[]) {
     }
     if (child[root].nChild == 3) {
         int64_t *children = child[root].child;
-        Profile AB(nPos, /*nConstraints*/0);
+        Profile &AB = mlScratch().ab;
         posteriorProfile(AB, profiles[children[0]], profiles[children[1]],
                          branchlength[children[0]], branchlength[children[1]]);
         const double up = pairLogLk(AB, profiles[children[2]], branchlength[children[2]],
@@ -5048,15 +5472,19 @@ AbsNeighbourJoining(void)::MLSiteLikelihoodsByRate(std::vector<numeric_t, typena
     site_loglk.resize(nPos * options.nRateCats);
     /* save the original rates */
     assert(!rates.rates.empty());
-    std::vector<numeric_t, typename op_t::Allocator> oldRates(rates.rates);
+    // During a rate sweep every site has the same rate. Use one table for all
+    // positions, then restore the full model and its per-site assignments.
+    Rates oldRates = std::move(rates);
+    rates.reset(1, nPos);
 
-    /* Compute site likelihood for each rate */
+    // Reuse a single postorder for the sweep. Its lifetime ends before
+    // another NNI can change the topology.
+    TreeLikelihoodWork work;
+    collectLikelihoodNodes(work);
     for (int64_t iRate = 0; iRate < options.nRateCats; iRate++) {
-        for (int64_t i = 0; i < (int64_t) rates.rates.size(); i++) {
-            rates.rates[i] = _rates[iRate];
-        }
-        recomputeMLProfiles();
-        double loglk = treeLogLk(&site_loglk[nPos * iRate]);
+        rates.rates[0] = _rates[iRate];
+        recomputeMLProfiles(work);
+        double loglk = treeLogLk(&site_loglk[nPos * iRate], work);
         progressReport.print("Site likelihoods with rate category %" PRId64 " of %d", iRate + 1, options.nRateCats);
         if (options.verbose > 2) {
             log << strformat("Rate %.3f Loglk %.3f SiteLogLk", _rates[iRate], loglk);
@@ -5068,14 +5496,15 @@ AbsNeighbourJoining(void)::MLSiteLikelihoodsByRate(std::vector<numeric_t, typena
     }
 
     /* restore original rates and profiles */
-    rates.rates = std::move(oldRates);
-    recomputeMLProfiles();
+    rates = std::move(oldRates);
+    recomputeMLProfiles(work);
 }
 
 AbsNeighbourJoining(double)::MLQuartetLogLk(Profile &pA, Profile &pB, Profile &pC, Profile &pD, double branchLengths[5],
                                             double siteLikelihoods[]) {
-    Profile pAB(nPos, /*nConstraints*/0);
-    Profile pCD(nPos, /*nConstraints*/0);
+    auto &work = mlScratch();
+    Profile &pAB = work.ab;
+    Profile &pCD = work.cd;
 
     posteriorProfile(pAB, pA, pB, branchLengths[0], branchLengths[1]);
     posteriorProfile(pCD, pC, pD, branchLengths[2], branchLengths[3]);
@@ -5092,6 +5521,11 @@ AbsNeighbourJoining(double)::MLQuartetLogLk(Profile &pA, Profile &pB, Profile &p
 }
 
 AbsNeighbourJoining(void)::setMLRates() {
+    for (auto &worker : mlWorkers) {
+        if (worker) {
+            std::fill_n(worker->length, MLScratch::slots, -1.0);
+        }
+    }
     assert(options.nRateCats > 0);
     rates.reset(1, nPos);
 
@@ -5138,6 +5572,16 @@ AbsNeighbourJoining(void)::setMLRates() {
 
     /* Save the rates */
     rates.rates = std::move(_rates);
+    std::vector<ibool> used(options.nRateCats, false);
+    for (int64_t category : rates.ratecat) {
+        used[category] = true;
+    }
+    rates.active.clear();
+    for (int64_t iRate = 0; iRate < options.nRateCats; ++iRate) {
+        if (used[iRate]) {
+            rates.active.push_back(iRate);
+        }
+    }
 
     /* Update profiles based on rates */
     recomputeMLProfiles();
@@ -5661,45 +6105,394 @@ AbsNeighbourJoining(int64_t)::DoNNI(int64_t iRound, int64_t nRounds, bool useML,
     return nNNIThisRound;
 }
 
-AbsNeighbourJoining(inline void)::traverseSPR(int64_t &iDone, int64_t iRound, int64_t nRounds,
-                                              std::unique_ptr<Profile> upProfiles[], std::vector<ibool> &traversal,
-                                              std::vector<ibool> &processed, int64_t node, double last_tot_len) {
-    const bool parallel = omp_in_parallel();
-    std::vector<int64_t> nodeList;
-    int64_t branchRoot = node;
-    int64_t rootParent = parent[branchRoot];
-    while ((node = traversePostorder(node, traversal, /*pUp*/nullptr, branchRoot)) >= 0) {
-        if (!processed[node]) {
-            nodeList.push_back(node);
+// Even a rejected SPR can change profiles: undoing an upward swap refreshes
+// only its pivot and parent. A higher ancestor can retain a temporary average.
+// Keep the exact serial order of swaps and cache invalidations, and distribute
+// the six independent distances of each quartet across one persistent team.
+AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
+                                       const std::vector<int64_t> &order,
+                                       std::unique_ptr<Profile> upProfiles[]) {
+    // A negative reference denotes a profile at the start of the chain.
+    // Each update records the two input versions, so that a subsequent swap
+    // cannot change an earlier average. Evaluate only versions read by a
+    // quartet or still visible after rolling back a chain's rejected suffix.
+    struct Average {
+        int64_t node, left, right;
+        uint64_t id;
+        std::unique_ptr<Profile> value;
+    };
+    // IDs denote the contents of a profile, independently of its current
+    // node or storage slot. Compare both ordered operands on every lookup.
+    // Eviction assigns a fresh ID and costs only a missed reuse.
+    struct Identity {
+        uint64_t left = 0, right = 0, id = 0;
+    };
+    const auto hashPair = [](uint64_t a, uint64_t b) {
+        return (a * 0x9e3779b97f4a7c15ULL) ^ (b * 0xbf58476d1ce4e5b9ULL);
+    };
+    std::vector<Identity> averages(4096);
+    std::vector<uint64_t> nodeID(maxnode), upID(maxnode);
+    uint64_t nextID = maxnode;
+    auto averageID = [&](uint64_t a, uint64_t b) {
+        Identity &entry = averages[hashPair(a, b) % averages.size()];
+        if (entry.left != a || entry.right != b) {
+            entry.left = a;
+            entry.right = b;
+            entry.id = ++nextID;
+        }
+        return entry.id;
+    };
+    std::vector<int64_t> version(maxnode);
+    for (int64_t i = 0; i < maxnode; ++i) {
+        version[i] = -i - 1;
+        nodeID[i] = i + 1;
+    }
+    std::vector<Average> edits(4 * options.maxSPRLength);
+    auto id = [&](int64_t ref) { return ref < 0 ? nodeID[-ref - 1] : edits[ref].id; };
+    int64_t used = 0;
+    auto defer = [&](int64_t node) {
+        if (node == root) {
+            return;
+        }
+        const int64_t a = version[child[node].child[0]], b = version[child[node].child[1]];
+        const uint64_t key = averageID(id(a), id(b));
+        if (key == nodeID[node]) {
+            version[node] = -node - 1;
+            return;
+        }
+        Average &edit = edits[used];
+        edit.node = node;
+        edit.left = a;
+        edit.right = b;
+        edit.id = key;
+        version[node] = used++;
+    };
+    // Keep a small working set of released averages. A slot has exactly
+    // one owner as it moves between the cache, the pool and a live profile.
+    struct Saved {
+        uint64_t id = 0;
+        std::unique_ptr<Profile> value;
+    };
+    const size_t profileBytes = nPos * nCodeSize * sizeof(numeric_t);
+    std::vector<Saved> saved(std::min<size_t>(128, 1 + (8 << 20) / (profileBytes + 1)));
+    std::vector<std::unique_ptr<Profile>> pool;
+    auto recycle = [&](uint64_t key, std::unique_ptr<Profile> &value) {
+        Saved &entry = saved[key % saved.size()];
+        if (entry.value) {
+            pool.push_back(std::move(entry.value));
+        }
+        entry.id = key;
+        entry.value = std::move(value);
+    };
+    auto acquire = [&](uint64_t key, std::unique_ptr<Profile> &value) {
+        Saved &entry = saved[key % saved.size()];
+        if (entry.id == key && entry.value) {
+            value = std::move(entry.value);
+            return true;
+        }
+        if (pool.empty()) {
+            value = make_unique2<Profile>(nPos, nCons, nPos * nCodeSize);
+        } else {
+            value = std::move(pool.back());
+            pool.pop_back();
+        }
+        return false;
+    };
+    std::function<Profile *(int64_t)> read = [&](int64_t ref) -> Profile * {
+        if (ref < 0) {
+            return &profiles[-ref - 1];
+        }
+        Average &edit = edits[ref];
+        if (!edit.value && !acquire(edit.id, edit.value)) {
+            averageProfile(*edit.value, *read(edit.left), *read(edit.right), 0.5);
+        }
+        return edit.value.get();
+    };
+    auto commit = [&]() {
+        // First consume all old inputs, then write the surviving versions.
+        for (int64_t i = 0; i < used; ++i) {
+            const int64_t node = edits[i].node;
+            if (version[node] == i) {
+                read(i);
+            }
+        }
+        for (int64_t i = 0; i < used; ++i) {
+            Average &edit = edits[i];
+            const int64_t node = edit.node;
+            if (version[node] == i) {
+                Profile &out = profiles[node], &in = *edit.value;
+                out.nVectors = in.nVectors;
+                out.nGaps = in.nGaps;
+                if (out.codeDistSize) {
+                    out.setCodeDistSize(0);
+                }
+                const size_t size = out.nVectors * nCodeSize;
+                if (out.storeLevel == 2 || out.vectorsSize != size) {
+                    out.setVectorSize(size, 0, true);
+                }
+                std::copy_n(in.weights, nPos, out.weights);
+                std::copy_n(in.codes, nPos, out.codes);
+                std::copy_n(in.vectors, size, out.vectors);
+                if (nCons) {
+                    std::copy_n(in.nOn, nCons, out.nOn);
+                    std::copy_n(in.nOff, nCons, out.nOff);
+                }
+                nodeID[node] = edit.id;
+            }
+            if (edit.value) {
+                recycle(edit.id, edit.value);
+            }
+        }
+        for (int64_t i = 0; i < used; ++i) {
+            version[edits[i].node] = -edits[i].node - 1;
+        }
+        used = 0;
+    };
+
+    // Invalidate exactly the neighborhood used by updateForNNI. Track only
+    // cached up-profiles so that accepted moves never scan the whole tree.
+    std::vector<int64_t> active, slot(maxnode), path;
+    auto discard = [&](int64_t node) {
+        if (node >= 0 && upProfiles[node]) {
+            recycle(upID[node], upProfiles[node]);
+            active[slot[node]] = active.back();
+            slot[active.back()] = slot[node];
+            active.pop_back();
+        }
+    };
+    auto up = [&](int64_t node) {
+        if (upProfiles[node]) {
+            return upProfiles[node].get();
+        }
+        // getUpProfile fills every hole on a miss, even those above an
+        // already cached ancestor. Later swaps can observe those versions.
+        path.clear();
+        for (int64_t p = node; p != root; p = parent[p]) {
+            if (!upProfiles[p]) {
+                path.push_back(p);
+            }
+        }
+        for (auto it = path.rbegin(); it != path.rend(); ++it) {
+            const int64_t p = *it;
+            slot[p] = (int64_t) active.size();
+            active.push_back(p);
+            if (parent[p] == root) {
+                int64_t sibs[2];
+                rootSiblings(p, sibs);
+                const int64_t a = version[sibs[0]], b = version[sibs[1]];
+                upID[p] = averageID(id(a), id(b));
+                if (!acquire(upID[p], upProfiles[p])) {
+                    averageProfile(*upProfiles[p], *read(a), *read(b), 0.5);
+                }
+            } else {
+                const int64_t a = version[sibling(p)];
+                upID[p] = averageID(id(a), upID[parent[p]]);
+                if (!acquire(upID[p], upProfiles[p])) {
+                    averageProfile(*upProfiles[p], *read(a), *upProfiles[parent[p]], 0.5);
+                }
+            }
+        }
+        return upProfiles[node].get();
+    };
+    auto swap = [&](int64_t x, int64_t c) {
+        const int64_t node = parent[x], above = parent[c];
+        replaceChild(node, x, c);
+        replaceChild(above, c, x);
+        discard(node);
+        discard(child[node].child[0]);
+        discard(child[node].child[1]);
+        if (above == root) {
+            int64_t sibs[2];
+            rootSiblings(node, sibs);
+            discard(sibs[0]);
+            discard(sibs[1]);
+        } else {
+            discard(above);
+            discard(x);
+        }
+        discard(sibling(above));
+        defer(node);
+        defer(above);
+    };
+
+    // Pair distances are directional here. Preserve the original argument
+    // order and reduce correction terms in AB, AC, AD, BC, BD, CD order.
+    struct Distance {
+        uint64_t left = 0, right = 0;
+        numeric_t weight, dist;
+    };
+    std::vector<Distance> distances(8192);
+    Profile *q[4];
+    uint64_t keys[4];
+    const int a[6] = {0, 0, 0, 1, 1, 2}, b[6] = {1, 2, 3, 2, 3, 3};
+    Besthit hits[6];
+    int todo[6], pending = 0;
+    bool stop = false;
+    auto measure = [&]() {
+        // Only misses that warrant distributing work wake the other workers.
+        #pragma omp barrier
+        if (stop) {
+            return false;
+        }
+        #pragma omp for schedule(static)
+        for (int j = 0; j < pending; ++j) {
+            const int k = todo[j];
+            profileDist(*q[a[k]], *q[b[k]], hits[k]);
+        }
+        return true;
+    };
+    auto measureQuartet = [&]() {
+        pending = 0;
+        for (int k = 0; k < 6; ++k) {
+            const uint64_t left = keys[a[k]], right = keys[b[k]];
+            const Distance &entry = distances[hashPair(left, right) % distances.size()];
+            if (entry.left == left && entry.right == right) {
+                hits[k].weight = entry.weight;
+                hits[k].dist = entry.dist;
+            } else {
+                todo[pending++] = k;
+            }
+        }
+        if (pending > 1 && omp_get_num_threads() > 1) {
+            measure();
+        } else {
+            for (int j = 0; j < pending; ++j) {
+                const int k = todo[j];
+                profileDist(*q[a[k]], *q[b[k]], hits[k]);
+            }
+        }
+        for (int j = 0; j < pending; ++j) {
+            const int k = todo[j];
+            const uint64_t left = keys[a[k]], right = keys[b[k]];
+            Distance &entry = distances[hashPair(left, right) % distances.size()];
+            entry.left = left;
+            entry.right = right;
+            entry.weight = hits[k].weight;
+            entry.dist = hits[k].dist;
+        }
+    };
+    std::vector<SprStep> steps(options.maxSPRLength);
+    const int workers = std::min<int>(nPos < 512 ? 3 : 6, options.threads);
+    #pragma omp parallel num_threads(workers) if(nPos >= 128 && workers > 1)
+    {
+        if (omp_get_thread_num() != 0) {
+            while (measure()) {}
+        } else {
+            int64_t done = 0;
+            for (int64_t move : order) {
+                if (++done % 100 == 0) {
+                    progressReport.print("SPR round %3" PRId64 " of %3" PRId64 ", %" PRId64 " of %" PRId64 " nodes",
+                                         iRound + 1, nRounds, done, maxnode);
+                }
+                int64_t starts[2] = {parent[move], sibling(move)};
+                if (parent[move] == root) {
+                    rootSiblings(move, starts);
+                }
+                for (int trial = 0; trial < 4; ++trial) {
+                    int64_t pivot = starts[trial / 2], best = 0, length = 0;
+                    double bestDelta = 0.0, total = 0.0;
+                    while (length < options.maxSPRLength && child[pivot].nChild == 2) {
+                        int64_t ids[4];
+                        setupABCD(pivot, nullptr, nullptr, ids, false);
+                        for (int j = 0; j < 3; ++j) {
+                            q[j] = read(version[ids[j]]);
+                            keys[j] = id(version[ids[j]]);
+                        }
+                        q[3] = parent[pivot] == root ? read(version[ids[3]]) : up(ids[3]);
+                        keys[3] = parent[pivot] == root ? id(version[ids[3]]) : upID[ids[3]];
+                        measureQuartet();
+                        double d[6], score[3];
+                        finishPairDistances(hits, 4, d);
+                        scoreNNI(q, d, score);
+                        const int x = length == 0 ? trial % 2 : score[ACvsBD] < score[ADvsBC];
+                        SprStep &step = steps[length++];
+                        step.nodes[0] = ids[x];
+                        step.nodes[1] = ids[2];
+                        total += score[x ? ACvsBD : ADvsBC] - score[ABvsCD];
+                        if (total < bestDelta) {
+                            bestDelta = total;
+                            best = length;
+                        }
+                        swap(step.nodes[0], step.nodes[1]);
+                        int64_t next[2] = {parent[move], sibling(move)};
+                        if (parent[move] == root) {
+                            rootSiblings(move, next);
+                        }
+                        pivot = next[next[0] == pivot];
+                    }
+                    while (length > best) {
+                        SprStep &step = steps[--length];
+                        swap(step.nodes[1], step.nodes[0]);
+                    }
+                    commit();
+                    if (best > 0) {
+                        ++debug().nSPR;
+                        while (!active.empty()) {
+                            discard(active.back());
+                        }
+                        for (int64_t p = parent[move]; p != root; p = parent[p]) {
+                            const uint64_t key = averageID(nodeID[child[p].child[0]], nodeID[child[p].child[1]]);
+                            if (key != nodeID[p]) {
+                                recomputeProfile(upProfiles, p, false);
+                                nodeID[p] = key;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            stop = true;
+            measure();
         }
     }
-    std::vector<SprStep> steps(options.maxSPRLength); /* current chain of SPRs */
+}
+
+AbsNeighbourJoining(void)::SPR(int64_t iRound, int64_t nRounds) {
+    /* Given a non-root node N with children A,B, sibling C, and uncle D,
+       we can try to move A by doing three types of moves (4 choices):
+       "down" -- swap A with a child of B (if B is not a leaf) [2 choices]
+       "over" -- swap B with C
+       "up" -- swap A with D
+       We follow down moves with down moves, over moves with down moves, and
+       up moves with either up or over moves. (Other choices are just backing
+       up and hence useless.)
+
+       As with NNIs, we keep track of up-profiles as we go. However, some of the regular
+       profiles may also become "stale" so it is a bit trickier.
+
+       We store the traversal before we do SPRs to avoid any possible infinite loop
+    */
+    double last_tot_len = 0.0;
+    if (nSeqs <= 3 || options.maxSPRLength < 1) {
+        return;
+    }
+    if (options.slow) {
+        last_tot_len = treeLength(/*recomputeLengths*/true);
+    }
+
+    std::vector<ibool> traversal(maxnodes, false);
+    std::vector<std::unique_ptr<Profile>> cache(maxnodes);
+    std::unique_ptr<Profile> *upProfiles = cache.data();
+    std::vector<int64_t> nodeList;
+    nodeList.reserve(maxnode - 1);
+    int64_t node = root;
+    while ((node = traversePostorder(node, traversal, nullptr, root)) >= 0 && node != root) {
+        nodeList.push_back(node);
+    }
+    // BIONJ weights depend on neighboring profiles, even after a rejected
+    // chain is unwound. Slow mode also re-evaluates the entire tree.
+    if (!options.slow && !options.bionj && options.threadsLevel >= 4 && options.verbose <= 1) {
+        balancedSPR(iRound, nRounds, nodeList, upProfiles);
+        return;
+    }
+
+    std::vector<SprStep> steps(options.maxSPRLength);
     int64_t done = 0;
     for (int64_t candidate : nodeList) {
         node = candidate;
-        if (rootParent != -1) {
-            // A chain of L NNIs can reach the parent of a pivot L edges
-            // above this node. Check the current path after preceding moves.
-            int64_t limit = parent[node];
-            for (int j = 0; j < options.maxSPRLength && limit != rootParent; ++j) {
-                limit = parent[limit];
-            }
-            if (limit == rootParent) {
-                continue;
-            }
-            processed[node] = true;
-        }
-        if (++done == 100 && (!parallel || options.verbose > 0)) {
-            #pragma omp critical
-            {
-                iDone += done;
-                done = 0;
-                progressReport.print("SPR round %3" PRId64 " of %3" PRId64 ", %" PRId64 " of %" PRId64 " nodes",
-                                     iRound + 1, nRounds, iDone + 1, maxnode);
-            }
-        }
-        if (node == root) {
-            continue; /* nothing to do for root */
+        if (++done % 100 == 0) {
+            progressReport.print("SPR round %3" PRId64 " of %3" PRId64 ", %" PRId64 " of %" PRId64 " nodes",
+                                 iRound + 1, nRounds, done, maxnode);
         }
         /* The nodes to NNI around */
         int64_t nodeAround[2] = {parent[node], sibling(node)};
@@ -5772,81 +6565,14 @@ AbsNeighbourJoining(inline void)::traverseSPR(int64_t &iDone, int64_t iRound, in
             for (int64_t j = 0; j < maxnodes; j++) {
                 upProfiles[j].reset();
             }
-            for (int64_t ancestor = parent[node]; ancestor >= 0; ancestor = parent[ancestor]) {
-                if (ancestor == rootParent) {
-                    break;
-                }
+            for (int64_t ancestor = parent[node]; ancestor != root; ancestor = parent[ancestor]) {
                 recomputeProfile(upProfiles, ancestor, /*useML*/false);
             }
         }
-    } /* end loop over subtrees to prune & regraft */
-    if (!parallel || options.verbose > 0) {
-        #pragma omp critical
-        {
-            iDone += done;
-            progressReport.print("SPR round %3" PRId64 " of %3" PRId64 ", %" PRId64 " of %" PRId64 " nodes",
-                                 iRound + 1, nRounds, iDone + 1, maxnode);
-        }
     }
+    progressReport.print("SPR round %3" PRId64 " of %3" PRId64 ", %" PRId64 " of %" PRId64 " nodes",
+                         iRound + 1, nRounds, maxnode, maxnode);
 }
-
-AbsNeighbourJoining(void)::SPR(int64_t iRound, int64_t nRounds) {
-    /* Given a non-root node N with children A,B, sibling C, and uncle D,
-       we can try to move A by doing three types of moves (4 choices):
-       "down" -- swap A with a child of B (if B is not a leaf) [2 choices]
-       "over" -- swap B with C
-       "up" -- swap A with D
-       We follow down moves with down moves, over moves with down moves, and
-       up moves with either up or over moves. (Other choices are just backing
-       up and hence useless.)
-
-       As with NNIs, we keep track of up-profiles as we go. However, some of the regular
-       profiles may also become "stale" so it is a bit trickier.
-
-       We store the traversal before we do SPRs to avoid any possible infinite loop
-    */
-    double last_tot_len = 0.0;
-    if (nSeqs <= 3 || options.maxSPRLength < 1) {
-        return;
-    }
-    if (options.slow) {
-        last_tot_len = treeLength(/*recomputeLengths*/true);
-    }
-
-    std::vector<ibool> traversal(maxnodes, false);
-    std::vector<std::unique_ptr<Profile>> upProfiles(maxnodes);
-    int64_t iDone = 0;
-
-    // Slow SPR re-evaluates the entire tree after each accepted move.
-    std::vector<ibool> processed(maxnodes, false);
-    if (!options.slow && options.threadsLevel > 3) {
-        const auto subtrees = treePartitioning(options.maxSPRLength + 2);
-        if (!subtrees.empty()) {
-            forEachSubtree(subtrees, [&](int64_t node, std::unique_ptr<Profile> localUp[]) {
-                for (int i = 0; i < child[node].nChild; ++i) {
-                    traverseSPR(iDone, iRound, nRounds, localUp, traversal, processed,
-                                child[node].child[i], last_tot_len);
-                }
-            });
-
-            // Descendants were visited in parallel. Refresh each frozen cut root
-            // and all its ancestors once, bottom-up, after the implicit barrier.
-            int64_t node = root;
-            while ((node = traversePostorder(node, traversal, nullptr, root)) >= 0) {
-                recomputeProfile(upProfiles.data(), node, /*useML*/false);
-            }
-            for (auto &up : upProfiles) {
-                up.reset();
-            }
-            // Moves can change depths. Revisit exactly the deferred node IDs in
-            // the new topology, even if their ancestors were already processed.
-            std::fill(traversal.begin(), traversal.end(), false);
-        }
-    }
-
-    traverseSPR(iDone, iRound, nRounds, upProfiles.data(), traversal, processed, root, last_tot_len);
-}
-
 
 AbsNeighbourJoining(double)::GTRNegLogLk(double x, GtrOpt &gtr) {
     assert(options.nCodes == 4);
@@ -6238,9 +6964,10 @@ AbsNeighbourJoining(inline void)::traverseTestSplitsML(int64_t &iDone, int64_t &
                                                        std::unique_ptr<Profile> upProfiles[],
                                                        std::vector<ibool> &traversal) {
     int64_t branchRoot = node;
+    auto &site_likelihoods = mlScratch().sites;
+    site_likelihoods.resize(3 * nPos);
     while ((node = traversePostorder(node, traversal, /*pUp*/nullptr, branchRoot)) >= 0) {
         const double tolerance = 1e-6;
-        std::vector<double> site_likelihoods(3 * nPos);
 
         if (node < (int64_t) nSeqs || node == root) {
             continue; /* nothing to do for leaves or root */

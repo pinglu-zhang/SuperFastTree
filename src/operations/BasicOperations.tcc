@@ -6,32 +6,23 @@
 template<typename Precision>
 inline void
 veryfasttree::BasicOperations<Precision>::vector_multiply(numeric_t f1[], numeric_t f2[], int64_t n, numeric_t fOut[]) {
-    for (int64_t i = 0; i < n; i += 4) {
+    for (int64_t i = 0; i < n; ++i) {
         fOut[i] = f1[i] * f2[i];
-        fOut[i + 1] = f1[i + 1] * f2[i + 1];
-        fOut[i + 2] = f1[i + 2] * f2[i + 2];
-        fOut[i + 3] = f1[i + 3] * f2[i + 3];
     }
 }
 
 template<typename Precision>
 inline void veryfasttree::BasicOperations<Precision>::vector_add(numeric_t fTot[], numeric_t fAdd[], int64_t n) {
-    for (int64_t i = 0; i < n; i += 4) {
+    for (int64_t i = 0; i < n; ++i) {
         fTot[i] += fAdd[i];
-        fTot[i + 1] += fAdd[i + 1];
-        fTot[i + 2] += fAdd[i + 2];
-        fTot[i + 3] += fAdd[i + 3];
     }
 }
 
 template<typename Precision>
 inline void veryfasttree::BasicOperations<Precision>::vector_multiply_by(numeric_t f[], numeric_t fBy, int64_t n,
                                                                          numeric_t fOut[]) {
-    for (int64_t i = 0; i < n; i += 4) {
+    for (int64_t i = 0; i < n; ++i) {
         fOut[i] = f[i] * fBy;
-        fOut[i + 1] = f[i + 1] * fBy;
-        fOut[i + 2] = f[i + 2] * fBy;
-        fOut[i + 3] = f[i + 3] * fBy;
     }
 }
 
@@ -39,11 +30,8 @@ template<typename Precision>
 inline void
 veryfasttree::BasicOperations<Precision>::vector_add_mult(numeric_t fTot[], numeric_t fAdd[], numeric_t weight,
                                                           int64_t n) {
-    for (int64_t i = 0; i < n; i += 4) {
+    for (int64_t i = 0; i < n; ++i) {
         fTot[i] += fAdd[i] * weight;
-        fTot[i + 1] += fAdd[i + 1] * weight;
-        fTot[i + 2] += fAdd[i + 2] * weight;
-        fTot[i + 3] += fAdd[i + 3] * weight;
     }
 }
 

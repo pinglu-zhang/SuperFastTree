@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iostream>
 #include <random>
+#include <vector>
 #include "../src/operations/BasicOperations.h"
 #if defined(__SSE2__) || defined(__AVX__)
 #include "../src/operations/SSE128Operations.h"
@@ -90,7 +91,30 @@ void check() {
     }
 }
 
+template<typename T>
+void check_scalar_tails() {
+    BasicOperations<T> ops;
+    for (int n : {1, 3, 5, 19, 21, 322}) {
+        std::vector<T> a(n, 2), b(n, 3), c(n, 4), out(n + 4, -1);
+        ops.vector_multiply(a.data(), b.data(), n, out.data());
+        ops.vector_add(out.data(), b.data(), n);
+        ops.vector_add_mult(out.data(), a.data(), 3, n);
+        ops.vector_multiply_by(out.data(), 2, n, out.data());
+        if (std::count(out.begin(), out.begin() + n, 30) != n ||
+            std::count(out.begin() + n, out.end(), -1) != 4 ||
+            ops.vector_sum(a.data(), n) != 2 * n ||
+            ops.vector_multiply_sum(a.data(), b.data(), n) != 6 * n ||
+            ops.vector_multiply3_sum(a.data(), b.data(), c.data(), n) != 24 * n ||
+            ops.vector_dot_product_rot(a.data(), b.data(), c.data(), n) != (8 * n) * (12 * n)) {
+            std::cerr << "scalar tail mismatch at n = " << n << '\n';
+            std::exit(1);
+        }
+    }
+}
+
 int main() {
+    check_scalar_tails<float>();
+    check_scalar_tails<double>();
 #if defined(__SSE2__) || defined(__AVX__)
     check<float, SSE128Operations>();
     check<double, SSE128Operations>();

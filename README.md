@@ -138,7 +138,7 @@ Extra arguments in the *Optimizations* section:
 
 - **-threads [n]** sets the worker count. If omitted, superFastTree uses *OMP_NUM_THREADS* when set and one worker otherwise. With the same input, build, precision, seed and search settings, CPU workers use a common search order and floating-point reduction order. The default bootstrap seed is 314159. Use `-seed` to select another stream.
 
-- **-threads-level [level]** controls which computations run in parallel. Level 0 parallelizes neighbor joining. Level 1 adds profile updates and split tests. Level 2 adds partitioned NNI, level 3 (default) adds branch-length optimization and tree likelihoods, and level 4 adds partitioned SPR. Each level includes all lower levels. Changing the level can change the traversal order. For a fixed level, the partition planner uses the same cuts at every thread count, including one. Slow searches that update the whole tree keep their global traversal.
+- **-threads-level [level]** controls which computations run in parallel. Level 0 parallelizes neighbor joining. Level 1 adds profile updates and split tests. Level 2 adds partitioned NNI, level 3 adds branch-length optimization and tree likelihoods, and level 4 (default) parallelizes the six pairwise distances in each balanced SPR quartet. SPR keeps moves and profile updates in postorder. BIONJ and slow searches use the serial SPR traversal. Each level includes all lower levels. Changing the level can change the traversal order. For a fixed level, the partition planner uses the same cuts at every thread count, including one. Slow searches that update the whole tree keep their global traversal.
 
 - **-threads-mode [mode]** accepts 0 and 1 for compatibility. Both values use deterministic search.
 
