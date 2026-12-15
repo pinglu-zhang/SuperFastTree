@@ -28,19 +28,9 @@ export FIVE_PANEL=/dev/shm/sft_5k_panel LARGE_PANEL=/dev/shm/sft_large_panel
 export TREES=/dev/shm/sft_large_work/replay
 ```
 
-For WSL replace the host-specific lines with the following. Set CUDA_HOME and
-PATH to the CUDA 12.8 toolkit. The local staging area only includes the small
-alignments and files copied for specific comparisons.
-
-```bash
-host=wsl
-root=/tmp/sft3-replay
-arch=89
-stage2=abafc7d
-stage3=0e47f7c
-export FIVE_PANEL=/tmp/sft_5k_panel LARGE_PANEL=/tmp/sft_large_panel
-export TREES=$root/trees
-```
+The pre-restart WSL records used SM 89, CUDA 12.8 and host-native AVX-512.
+The resumed workflow runs entirely on gpu1. The WSL entries in the tables
+describe earlier observations only.
 
 ```bash
 mkdir -p "$root/logs" "$TREES"
@@ -136,11 +126,29 @@ earlier manifests.
 cd "$scripts"
 g++ -std=c++17 -pthread -O3 score/fast_score_unified.cpp -o "$root/fast_score_unified"
 python3 report.py "$root/fast_score_unified" "$root" --out "$root/tables"
-# For the collected WSL layout, with the three perf reports under /tmp/sft3
-export FIVE_PANEL=/tmp/sft_5k_panel LARGE_PANEL=/tmp/sft3/panel
-python3 import_prior.py /tmp/sft3/prior
-python3 report.py "$root/fast_score_unified" /tmp/sft3/{prior,.,remote,final}
-python3 profiles.py /tmp/sft3
+python3 verify_records.py
+```
+
+### Resume from a partial archive on gpu1
+
+For this collection the original, pre-restart log archive and score tables
+were staged in `../build_dev/s3/resume/` relative to the dev checkout. This
+preserves existing observations from the other machine without accessing it.
+The three inputs are `logs.tar.gz`, `results.tsv` and `ablations.tsv`.
+The refresh script takes these files as the previous snapshot and replaces
+every `remote/` row with a new score from gpu1. It checks previously recorded
+hashes and split counts for overlaps. A new measurement must have its matching
+Newick in either `completed/` or the temporary tree directory. Do this before
+removing scratch trees. The last two steps below can be repeated while new
+trees finish. Only records with a completed measurement JSON are considered.
+
+```bash
+cd "$scripts"
+scratch=$(realpath "$repo/../build_dev/s3")
+export TMPDIR=$scratch TREES=/dev/shm/sft_large_work
+export FIVE_PANEL=/dev/shm/sft_5k_panel LARGE_PANEL=/dev/shm/sft_large_panel
+g++ -std=c++17 -pthread -O3 score/fast_score_unified.cpp -o "$scratch/fast_score_unified"
+python3 rebuild.py "$scratch"
 python3 verify_records.py
 ```
 

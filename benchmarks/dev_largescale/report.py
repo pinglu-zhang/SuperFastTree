@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 
 REVISIONS = ("0662d11", "abafc7d", "dev")
@@ -27,7 +28,7 @@ HASHES = "input_sha256 binary_sha256 sha256".split()
 ACCURACY = ("n_seqs tree_acc tree_hit delta_master_pp delta_stage2_pp shallow shallow_hit mid mid_hit "
             "deep deep_hit backbone backbone_hit boundary boundary_hit phy_f1").split()
 TIMING = ["wall_s", "rss_kib", "vram_mib", *PHASES]
-RESULT = [*RUN, *ACCURACY, "gamma_lk", *TIMING, *HASHES, "internal_s", "archive_log_sha256"]
+RESULT = [*RUN, *ACCURACY, "gamma_lk", *TIMING, *HASHES, "internal_s", "archive_log_sha256", "score_s", "score_origin"]
 PARITY = [*RUN, *HASHES, "gamma_lk", "observations", "distinct_sha256", "comparison"]
 PAIR = ["rev", "host", "case", "msa", "threads", "source", "input_sha256", "same_tree", "same_binary"]
 PAIR += [f"{backend}_{field}" for backend in ("avx512", "cuda")
@@ -36,7 +37,6 @@ PAIR += [f"{field}_speedup" for field in ["wall_s", *PHASES]]
 
 
 def collect(binary, directories):
-    scores = {}
     for directory in directories:
         for path in sorted((directory / "logs").glob("*.json")):
             row = json.loads(path.read_text())
@@ -63,11 +63,11 @@ def collect(binary, directories):
                 row["suite"] = "rvmt" if case.startswith(("t1_77k", "t2_L2_rvmt")) else "lucaprot"
                 env = "FIVE_PANEL" if row["panel"] == "5K guard" else "LARGE_PANEL"
                 folder = Path(os.environ[env]) / case
-                key = (folder, row["sha256"])
-                if key not in scores:
-                    args = [binary, tree, folder, row["suite"]]
-                    scores[key] = json.loads(subprocess.check_output(args))
-                row.update(scores[key])
+                args = [binary, tree, folder, row["suite"]]
+                start = time.perf_counter()
+                row.update(json.loads(subprocess.check_output(args)))
+                row["score_s"] = round(time.perf_counter() - start, 6)
+                row["score_origin"] = os.environ.get("SCORE_HOST", "direct")
             yield row
 
 
@@ -269,6 +269,10 @@ def main():
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     rows = list(collect(args.scorer.resolve(), args.directories))
+    render(rows, args.out)
+
+
+def render(rows, out):
     add_comparisons(rows)
     cases = [*PANEL, *(sorted({r["case"] for r in rows} - PANEL.keys()))]
     rows.sort(key=lambda r: (cases.index(r["case"]), r["msa"] != "T",
@@ -278,7 +282,6 @@ def main():
     scored = [r for r in standard if r["case"] != "sample"]
     trials = [r for r in rows if r["rev"] not in REVISIONS]
     matched = list(pairs(scored))
-    out = args.out
     out.mkdir(parents=True, exist_ok=True)
     save(out / "results.tsv", RESULT, scored)
     save(out / "parity.tsv", PARITY, standard)

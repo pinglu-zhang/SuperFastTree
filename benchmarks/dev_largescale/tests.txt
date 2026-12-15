@@ -1,0 +1,85 @@
+gpu1, Release, sm_120
+e6699319321cb517bd5a01d2f40f83f96b14a7907613af5473f796581a91b67b  test/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s3/test
+    Start 1: profile_reductions
+1/8 Test #1: profile_reductions ...............   Passed    0.09 sec
+    Start 2: deterministic_math
+2/8 Test #2: deterministic_math ...............   Passed    0.40 sec
+    Start 3: determinism
+3/8 Test #3: determinism ......................   Passed   57.67 sec
+    Start 4: cuda_likelihood
+4/8 Test #4: cuda_likelihood ..................   Passed    0.99 sec
+    Start 5: cuda_minimum
+5/8 Test #5: cuda_minimum .....................   Passed    0.55 sec
+    Start 6: cuda_joining
+6/8 Test #6: cuda_joining .....................   Passed    1.17 sec
+    Start 7: cuda_quartets
+7/8 Test #7: cuda_quartets ....................   Passed    3.20 sec
+    Start 8: cuda_parity
+8/8 Test #8: cuda_parity ......................   Passed    4.68 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  68.77 sec
+
+========= COMPUTE-SANITIZER
+Bit-identical NJ profile and out distances after weighted joins and resets
+========= ERROR SUMMARY: 0 errors
+========= COMPUTE-SANITIZER
+Identical postorder site log likelihoods and CAT profiles across 20 rates
+Identical postorder site log likelihoods and CAT profiles across 20 rates
+Identical postorder site log likelihoods and CAT profiles across 20 rates
+========= ERROR SUMMARY: 0 errors
+========= COMPUTE-SANITIZER
+24 quartets matched CPU lengths, NNIs, split likelihoods and SH votes at accuracy 1
+24 quartets matched CPU lengths, NNIs, split likelihoods and SH votes at accuracy 2
+========= ERROR SUMMARY: 0 errors
+
+Pre-restart WSL test records from command output
+------------------------------------------------
+Release CUDA sm_89 before NJ mapped overflow, 8/8 CTest passed in 168.63 s.
+After relinking the mapped NJ implementation, cuda_joining passed in 0.69 s.
+The full final Release CUDA CTest run on gpu1 is recorded above.
+
+CPU sanitizer build with AVX-512, -O1, -fsanitize=address,undefined
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+profile_reductions passed in 0.48 s
+deterministic_math passed in 0.99 s
+determinism passed in 1073.40 s
+3/3 passed in 1074.95 s
+
+Separate sanitizer inference, t1_5k_std_r1 SuperMUSCLE AVX512 x8
+Exit 0 with no ASan, UBSan or LSan diagnostics observed.
+Gamma(20) LogLk = -1461575.495
+Total time 854.38 s
+Newick SHA-256 0e1d3ecccba0bd3796af89c810656c6237f3ec011aa8bd8d8601cccf7ad31e75
+This matches the recorded unsanitized AUTO x16 result for the same alignment.
+The sanitizer checks predate the restart. No local tests ran on resumption.
+
+Resumed verification on gpu1
+The large panel matched all 38 input digests. The inference source and test directories matched the build snapshot after CRLF normalization.
+5d13585b9606a554d258b76fb5de35b71fb8e773
+e5c949272071db3748e7831acb5908b92058d0cf
+e6699319321cb517bd5a01d2f40f83f96b14a7907613af5473f796581a91b67b  test/superFastTree
+fc8e5b5435e24b0c17855ab9aafc2258e819555db3977fe30fb8281ae919e4fd  master/superFastTree
+6a3d08cbbf31264946085a30fa83da08ebb8545c5773b34158e6bebd124e61bb  ../superFastTree
+760ac9b3981290d641a2fb2ed42b3e38cf12a1ca4ba3a15687c40ebbf9c844a5  fast_score_unified
+
+Pre-restart observations available from console output only
+The WSL 46.6K S CUDA and AVX512 x16 comparison took 273.08 and 371.35 s.
+Both outputs had SHA-256 4277fa82e74ebddc5b48dac0a903a230a33c06572a2f43e1ecc967032124125a.
+The WSL Stage 2 77K stress T x12 AVX512 run took 789.324918 s with Gamma20LogLk -37252338.101.
+It recovered 72100/77507 overall, 71182/75007 shallow, 916/2154 mid, 2/346 deep.
+Its output SHA-256 was acafba50cce7c73c4d1454ac4dbb04d8bb2c6a5c3627fbc4e62caab53c35dcbd.
+These three late observations lacked archived raw logs at restart and are excluded from the machine-checked tables.
+
+Final gpu1 audit
+40 completed gpu1 predictions were scored. All 31 overlapping predictions agreed with pre-restart records.
+Five repeat invocations on each of eight large dev predictions reproduced all reported scoring fields.
+90 standard observations and 13 ablation records verified
+t1_5k_std_r1 T 26 runs, 25 settings, one SHA-256 2781d8130bc27fedb1ad09494286ce92d62eeebd46798414973dfea64f888c39
+sg_rep_03_SG018 T 4 runs, 2 settings, one SHA-256 5b2924eb822575a253a2f6b8340389d797eb2c883470cedb906c22a8015ed225
+sg_rep_03_SG018 S 2 runs, 2 settings, one SHA-256 4277fa82e74ebddc5b48dac0a903a230a33c06572a2f43e1ecc967032124125a
+t1_77k_std T 3 runs, 2 settings, one SHA-256 8e25a7a0227a1888cb866ad9d3f5e8ecff5b94797b8b2306a6e1199283668e3e
+t1_77k_std S 2 runs, 2 settings, one SHA-256 8b176c5d6c08c6a1ce96a8abcb25aeaf1a0218eaaa36a3f7dc99289870c684a3

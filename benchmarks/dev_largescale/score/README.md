@@ -81,3 +81,19 @@ selected from these checks.
 ```sh
 python3 self_test.py "$bin" /tmp/sft3/panel > self_test.tsv
 ```
+
+## Timed gpu1 predictions
+
+[Five repeats per measured Stage 3 run](gpu1_predictions.tsv) check all
+the output fields against the main results. Each timing includes process
+startup, opening the reference files, lookup, scoring and JSON decoding.
+On the actual 510,871-sequence TrueMSA prediction the median was 0.405 s
+(range 0.393–0.491 s). The faster reference self-test timings above
+came from a different host and tree.
+
+To run before removing the temporary trees, use the benchmark report
+directory and the same scratch root as rebuild.py.
+
+```sh
+python3 score/time_predictions.py "$scratch" > score/gpu1_predictions.tsv
+```
