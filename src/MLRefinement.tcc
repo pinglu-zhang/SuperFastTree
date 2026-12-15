@@ -84,12 +84,16 @@ AbsNeighbourJoining(void)::tryMLReattachments(const std::vector<NNIStats> &stats
     for (int64_t u = nSeqs; u < maxnode; ++u) {
         if (u == root || parent[u] == root) continue;
         const int64_t v = parent[u];
-        // Both splits must be plausible to break and at least one unresolved.
-        if (std::max(stats[u].support, stats[v].support) > Constants::closeLogLkLimit ||
-            std::min(stats[u].support, stats[v].support) > Constants::treeLogLkDelta) continue;
+        const double x = stats[u].support, y = stats[v].support;
+        if (std::max(x, y) > Constants::closeLogLkLimit) continue;
         int64_t ids[4];
         setupABCD(v, nullptr, nullptr, ids, true);
         const int64_t a = child[u].child[0], b = child[u].child[1], c = sibling(u);
+        // Inside the tree, two adjacent weak splits can mask one another.
+        // Allow them to share one likelihood budget when all five flanking
+        // groups are internal. Keep the unresolved-edge test near the tips.
+        if (std::min(x, y) > Constants::treeLogLkDelta &&
+            (x + y > Constants::closeLogLkLimit || std::min({a, b, c, ids[2], ids[3]}) < nSeqs)) continue;
         trials.push_back({a, b, c, ids[2], ids[3], u, v});
         trials.push_back({a, c, b, ids[2], ids[3], u, v});
         trials.push_back({c, b, a, ids[2], ids[3], u, v});
