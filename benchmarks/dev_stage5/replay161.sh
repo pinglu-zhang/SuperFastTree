@@ -11,3 +11,5 @@ for section in me ml; do
     cmp "$h/trees/$section.nwk" "$h/trees/old-$section.nwk"
     echo "Identical $section output"
 done
+
+bash "$e/share_full.sh" > "$b/share-full.log" 2>&1

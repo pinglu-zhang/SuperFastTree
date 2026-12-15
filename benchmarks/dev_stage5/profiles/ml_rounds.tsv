@@ -1,0 +1,278 @@
+case	msa	backend	round	final	swaps	max_delta	log_lk	start_s	end_s	observed_round_s	previous_end_to_start_s	end_to_end_s	run
+sg_rep_03_SG018	S	AVX512	1	0	7932	40.94	-6318022.966	44.82	48.44	3.62			stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	2	0	2506	54.70	-6314586.893	48.44	51.63	3.19	0.00	3.19	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	3	0	995	28.65	-6313751.818		53.98			2.35	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	4	0	379	15.25	-6313490.558	53.98	55.26	1.28	0.00	1.28	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	5	0	172	16.29	-6313357.667		56.02			0.76	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	6	0	83	6.17	-6313323.103		56.48			0.46	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	7	0	59	6.26	-6313302.881		56.8			0.32	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	8	0	40	61.11	-6313235.871	56.81	57.05	0.24	0.01	0.25	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	9	0	26	1.35	-6313233.153		57.21			0.16	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	10	0	22	1.20	-6313232.010		57.35			0.14	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	11	0	21	0.25	-6313231.845	57.35	57.46	0.11	0.00	0.11	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	12	0	18	0.01	-6313231.836	57.47	57.57	0.10	0.01	0.11	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	AVX512	13	1	604	16.83	-6312306.765	60.51	63.54	3.03	2.94	5.97	stage5-gpu3-sg_rep_03_SG018-S-AVX512-16
+sg_rep_03_SG018	S	CUDA	1	0	7932	40.94	-6318022.966	34.17	37.53	3.36			stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	2	0	2506	54.70	-6314586.893	37.54	40.47	2.93	0.01	2.94	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	3	0	995	28.65	-6313751.818		42.66			2.19	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	4	0	379	15.25	-6313490.558		44.59			1.93	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	5	0	172	16.29	-6313357.667		45.76			1.17	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	6	0	83	6.17	-6313323.103		46.59			0.83	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	7	0	59	6.26	-6313302.881		47.18			0.59	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	8	0	40	61.11	-6313235.871		47.64			0.46	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	9	0	26	1.35	-6313233.153		47.92			0.28	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	10	0	22	1.20	-6313232.010		48.2			0.28	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	11	0	21	0.25	-6313231.845		48.45			0.25	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	12	0	18	0.01	-6313231.836		48.66			0.21	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	S	CUDA	13	1	604	16.83	-6312306.765	50.8	53.7	2.90	2.14	5.04	stage5-gpu3-sg_rep_03_SG018-S-CUDA-16
+sg_rep_03_SG018	T	AVX512	1	0	7618	22.74	-4970735.050	44.71	48.1	3.39			stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	2	0	2254	19.79	-4968329.754		51.12			3.02	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	3	0	959	16.18	-4967718.603		53.21			2.09	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	4	0	359	29.03	-4967467.467	53.21	54.3	1.09	0.00	1.09	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	5	0	154	12.89	-4967383.196		54.94			0.64	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	6	0	75	3.98	-4967367.407	54.94	55.34	0.40	0.00	0.40	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	7	0	47	7.97	-4967356.223		55.59			0.25	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	8	0	33	10.28	-4967343.711		55.75			0.16	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	9	0	29	1.95	-4967340.969		55.89			0.14	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	10	0	21	0.00	-4967340.944		56.01			0.12	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	AVX512	11	1	583	8.75	-4966687.201	58.78	61.66	2.88	2.77	5.65	stage5-gpu3-sg_rep_03_SG018-T-AVX512-16
+sg_rep_03_SG018	T	CUDA	1	0	7618	22.74	-4970735.050	34.16	37.31	3.15			stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	2	0	2254	19.79	-4968329.754		40.08			2.77	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	3	0	959	16.18	-4967718.603		42.03			1.95	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	4	0	359	29.03	-4967467.467		43.52			1.49	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	5	0	154	12.89	-4967383.196		44.5			0.98	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	6	0	75	3.98	-4967367.407	44.5	45.18	0.68	0.00	0.68	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	7	0	47	7.97	-4967356.223	45.18	45.64	0.46	0.00	0.46	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	8	0	33	10.28	-4967343.711		45.99			0.35	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	9	0	29	1.95	-4967340.969		46.3			0.31	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	10	0	21	0.00	-4967340.944		46.56			0.26	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+sg_rep_03_SG018	T	CUDA	11	1	583	8.75	-4966687.201	48.68	51.41	2.73	2.12	4.85	stage5-gpu3-sg_rep_03_SG018-T-CUDA-16
+t1_77k_std	S	AVX512	1	0	3919	51.39	-43557174.538	113.46	119.38	5.92			stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	2	0	640	47.19	-43555444.360	119.39	124.84	5.45	0.01	5.46	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	3	0	216	23.34	-43554959.632	124.86	127.87	3.01	0.02	3.03	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	4	0	105	11.43	-43554770.903	127.89	129.36	1.47	0.02	1.49	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	5	0	62	11.33	-43554630.602	129.37	130.35	0.98	0.01	0.99	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	6	0	45	10.62	-43554526.925		131.07			0.72	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	7	0	31	7.47	-43554490.545	131.08	131.62	0.54	0.01	0.55	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	8	0	25	15.30	-43554432.014	131.63	132.07	0.44	0.01	0.45	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	9	0	14	7.20	-43554400.961		132.4			0.33	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	10	0	13	7.85	-43554370.475	132.41	132.69	0.28	0.01	0.29	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	11	0	14	7.96	-43554349.090		133.01			0.32	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	12	0	10	4.82	-43554336.275		133.28			0.27	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	13	0	10	1.59	-43554330.940		133.54			0.26	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	14	0	7	8.06	-43554320.933		133.75			0.21	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	15	0	6	7.17	-43554307.734		133.95			0.20	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	16	0	8	10.00	-43554287.220	133.96	134.16	0.20	0.01	0.21	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	17	0	7	8.48	-43554275.634		134.36			0.20	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	18	0	5	10.96	-43554263.200		134.58			0.22	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	19	0	6	4.33	-43554257.408		134.79			0.21	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	20	0	7	0.63	-43554255.434		134.97			0.18	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	21	0	5	0.17	-43554254.566	134.98	135.15	0.17	0.01	0.18	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	22	0	4	0.00	-43554254.448	135.15	135.31	0.16	0.00	0.16	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	AVX512	23	1	98	12.25	-43554066.736	138.38	143.72	5.34	3.07	8.41	stage5-gpu3-t1_77k_std-S-AVX512-16
+t1_77k_std	S	CUDA	1	0	3919	51.39	-43557174.538	74.38	81.04	6.66			stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	2	0	640	47.19	-43555444.360		87.24			6.20	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	3	0	216	23.34	-43554959.632		93.44			6.20	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	4	0	105	11.43	-43554770.903		95.76			2.32	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	5	0	62	11.33	-43554630.602		97.15			1.39	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	6	0	45	10.62	-43554526.925		98.11			0.96	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	7	0	31	7.47	-43554490.545		98.83			0.72	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	8	0	25	15.30	-43554432.014	98.84	99.42	0.58	0.01	0.59	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	9	0	14	7.20	-43554400.961		99.91			0.49	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	10	0	13	7.85	-43554370.475		100.35			0.44	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	11	0	14	7.96	-43554349.090		100.74			0.39	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	12	0	10	4.82	-43554336.275		101.11			0.37	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	13	0	10	1.59	-43554330.940		101.45			0.34	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	14	0	7	8.06	-43554320.933		101.78			0.33	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	15	0	6	7.17	-43554307.734	101.78	102.08	0.30	0.00	0.30	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	16	0	8	10.00	-43554287.220		102.38			0.30	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	17	0	7	8.48	-43554275.634		102.69			0.31	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	18	0	5	10.96	-43554263.200		103.0			0.31	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	19	0	6	4.33	-43554257.408	103.0	103.28	0.28	0.00	0.28	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	20	0	7	0.63	-43554255.434	103.29	103.5	0.21	0.01	0.22	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	21	0	5	0.17	-43554254.566		103.73			0.23	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	22	0	4	0.00	-43554254.448		103.94			0.21	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	S	CUDA	23	1	98	12.25	-43554066.736	106.23	112.44	6.21	2.29	8.50	stage5-gpu3-t1_77k_std-S-CUDA-16
+t1_77k_std	T	AVX512	1	0	3442	36.02	-39128319.066	113.49	119.06	5.57			stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	2	0	499	22.86	-39127037.120	119.07	124.27	5.20	0.01	5.21	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	3	0	162	22.86	-39126751.219	124.28	126.76	2.48	0.01	2.49	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	4	0	65	7.37	-39126669.418	126.77	127.87	1.10	0.01	1.11	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	5	0	34	5.87	-39126634.321	127.88	128.49	0.61	0.01	0.62	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	6	0	31	7.29	-39126597.535	128.51	128.86	0.35	0.02	0.37	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	7	0	19	7.48	-39126573.744	128.87	129.16	0.29	0.01	0.30	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	8	0	16	6.54	-39126560.456		129.42			0.26	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	9	0	13	5.06	-39126553.775		129.62			0.20	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	10	0	12	0.24	-39126552.996		129.82			0.20	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	11	0	11	0.00	-39126552.934	129.83	129.96	0.13	0.01	0.14	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	AVX512	12	1	137	6.11	-39126385.545	132.67	137.75	5.08	2.71	7.79	stage5-gpu3-t1_77k_std-T-AVX512-16
+t1_77k_std	T	CUDA	1	0	3442	36.02	-39128319.066	69.81	75.83	6.02			stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	2	0	499	22.86	-39127037.120	75.83	81.43	5.60	0.00	5.60	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	3	0	162	22.86	-39126751.219		86.75			5.32	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	4	0	65	7.37	-39126669.418		88.41			1.66	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	5	0	34	5.87	-39126634.321		89.19			0.78	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	6	0	31	7.29	-39126597.535		89.67			0.48	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	7	0	19	7.48	-39126573.744	89.69	90.12	0.43	0.02	0.45	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	8	0	16	6.54	-39126560.456		90.47			0.35	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	9	0	13	5.06	-39126553.775		90.75			0.28	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	10	0	12	0.24	-39126552.996	90.76	91.04	0.28	0.01	0.29	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	11	0	11	0.00	-39126552.934	91.04	91.25	0.21	0.00	0.21	stage5-gpu3-t1_77k_std-T-CUDA-16
+t1_77k_std	T	CUDA	12	1	137	6.11	-39126385.545	93.3	99.12	5.82	2.05	7.87	stage5-gpu3-t1_77k_std-T-CUDA-16
+t3_global_510k_std	S	CUDA	1	0	81593	67.63	-75362110.644	570.05	603.48	33.43			stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	2	0	29234	79.39	-75314256.982	603.63	631.78	28.15	0.15	28.30	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	3	0	14230	59.89	-75301111.212	631.95	651.39	19.44	0.17	19.61	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	4	0	6769	40.14	-75296463.751	651.58	678.88	27.30	0.19	27.49	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	5	0	3041	50.10	-75294880.855	679.11	694.46	15.35	0.23	15.58	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	6	0	1339	52.58	-75294237.034	694.75	702.95	8.20	0.29	8.49	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	7	0	642	30.65	-75293942.493	703.24	707.65	4.41	0.29	4.70	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	8	0	309	26.09	-75293734.886	707.84	710.51	2.67	0.19	2.86	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	9	0	167	9.94	-75293669.726	710.75	712.56	1.81	0.24	2.05	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	10	0	118	11.14	-75293621.561	712.74	714.49	1.75	0.18	1.93	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	11	0	93	7.62	-75293599.315	714.67	715.78	1.11	0.18	1.29	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	12	0	72	26.38	-75293559.165	715.95	716.95	1.00	0.17	1.17	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	13	0	61	0.17	-75293556.114	717.29	718.18	0.89	0.34	1.23	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	14	0	55	0.04	-75293555.725	718.34	719.18	0.84	0.16	1.00	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	S	CUDA	15	1	9771	33.32	-75283804.852	739.13	767.25	28.12	19.95	48.07	stage5-gpu3-t3_global_510k_std-S-CUDA-16
+t3_global_510k_std	T	AVX512	1	0	63647	30.48	-54390105.328	1059.2	1088.46	29.26			stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	2	0	22246	21.00	-54378815.860	1088.6	1115.2	26.60	0.14	26.74	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	3	0	10996	19.55	-54376044.409	1115.38	1129.96	14.58	0.18	14.76	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	4	0	5136	32.27	-54375144.482	1130.13	1136.14	6.01	0.17	6.18	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	5	0	2234	13.37	-54374812.337	1136.31	1139.26	2.95	0.17	3.12	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	6	0	876	15.13	-54374692.830	1139.41	1141.09	1.68	0.15	1.83	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	7	0	399	5.44	-54374661.358	1141.26	1142.45	1.19	0.17	1.36	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	8	0	186	6.30	-54374636.675	1142.61	1143.58	0.97	0.16	1.13	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	9	0	89	7.68	-54374623.683	1143.73	1144.62	0.89	0.15	1.04	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	10	0	65	14.38	-54374606.486	1144.8	1145.5	0.70	0.18	0.88	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	11	0	60	8.14	-54374597.599	1145.66	1146.3	0.64	0.16	0.80	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	12	0	60	7.98	-54374586.627	1146.45	1147.11	0.66	0.15	0.81	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	13	0	54	0.00	-54374586.264	1147.27	1147.92	0.65	0.16	0.81	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	AVX512	14	1	9790	15.07	-54370973.915	1175.59	1199.14	23.55	27.67	51.22	stage5-gpu3-t3_global_510k_std-T-AVX512-16
+t3_global_510k_std	T	CUDA	1	0	63647	30.48	-54390105.328	504.05	528.7	24.65			stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	2	0	22246	21.00	-54378815.860	528.82	550.45	21.63	0.12	21.75	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	3	0	10996	19.55	-54376044.409	550.55	581.54	30.99	0.10	31.09	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	4	0	5136	32.27	-54375144.482	581.65	598.36	16.71	0.11	16.82	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	5	0	2234	13.37	-54374812.337	598.48	607.15	8.67	0.12	8.79	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	6	0	876	15.13	-54374692.830	607.24	611.16	3.92	0.09	4.01	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	7	0	399	5.44	-54374661.358	611.25	613.26	2.01	0.09	2.10	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	8	0	186	6.30	-54374636.675	613.36	614.51	1.15	0.10	1.25	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	9	0	89	7.68	-54374623.683	614.6	615.22	0.62	0.09	0.71	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	10	0	65	14.38	-54374606.486	615.31	615.79	0.48	0.09	0.57	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	11	0	60	8.14	-54374597.599	615.87	616.3	0.43	0.08	0.51	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	12	0	60	7.98	-54374586.627	616.39	616.83	0.44	0.09	0.53	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	13	0	54	0.00	-54374586.264	616.92	617.33	0.41	0.09	0.50	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_std	T	CUDA	14	1	9790	15.07	-54370973.915	635.92	657.48	21.56	18.59	40.15	stage5-gpu3-t3_global_510k_std-T-CUDA-16
+t3_global_510k_stress	S	CUDA	1	0	94153	71.91	-71342417.414	554.04	591.35	37.31			stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	2	0	36261	55.85	-71277768.372	591.45	622.73	31.28	0.10	31.38	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	3	0	18211	75.45	-71256768.628	622.87	648.62	25.75	0.14	25.89	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	4	0	9231	39.69	-71248463.316	648.71	695.52	46.81	0.09	46.90	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	5	0	4561	54.14	-71244736.832	695.66	722.41	26.75	0.14	26.89	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	6	0	2244	46.22	-71242734.859	722.56	738.32	15.76	0.15	15.91	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	7	0	1169	39.92	-71241604.450	738.42	747.41	8.99	0.10	9.09	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	8	0	699	55.44	-71240614.217	747.5	752.99	5.49	0.09	5.58	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	9	0	444	86.16	-71239986.227	753.09	756.9	3.81	0.10	3.91	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	10	0	270	74.62	-71239616.562	757.04	759.77	2.73	0.14	2.87	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	11	0	184	27.60	-71239317.111	759.87	762.07	2.20	0.10	2.30	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	12	0	147	76.30	-71239106.961	762.17	764.01	1.84	0.10	1.94	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	13	0	112	21.37	-71238966.077	764.11	765.74	1.63	0.10	1.73	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	14	0	106	49.77	-71238837.558	765.84	767.16	1.32	0.10	1.42	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	15	0	81	43.00	-71238712.260	767.26	768.43	1.17	0.10	1.27	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	16	0	73	9.33	-71238670.104	768.53	769.54	1.01	0.10	1.11	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	17	0	64	8.23	-71238641.172	769.64	770.48	0.84	0.10	0.94	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	18	0	57	6.97	-71238618.756	770.57	771.41	0.84	0.09	0.93	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	19	0	54	9.18	-71238595.837	771.51	772.36	0.85	0.10	0.95	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	20	0	57	18.71	-71238568.751	772.45	773.28	0.83	0.09	0.92	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	21	0	49	0.24	-71238564.908	773.38	774.23	0.85	0.10	0.95	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	22	0	41	0.96	-71238563.509	774.33	775.06	0.73	0.10	0.83	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	23	0	38	2.52	-71238557.778	775.16	775.76	0.60	0.10	0.70	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	24	0	39	3.22	-71238550.147	775.85	776.41	0.56	0.09	0.65	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	25	0	36	2.29	-71238546.212	776.51	777.07	0.56	0.10	0.66	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	26	0	37	1.15	-71238543.412	777.16	777.71	0.55	0.09	0.64	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	27	0	37	0.59	-71238541.032	777.8	778.35	0.55	0.09	0.64	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	28	0	32	0.08	-71238540.792	778.45	778.99	0.54	0.10	0.64	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	S	CUDA	29	1	11274	57.65	-71225340.869	804.68	834.84	30.16	25.69	55.85	stage5-gpu3-t3_global_510k_stress-S-CUDA-16
+t3_global_510k_stress	T	CUDA	1	0	74515	101.41	-52149259.548	478.23	504.19	25.96			stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	2	0	26877	46.75	-52126690.701	504.26	526.59	22.33	0.07	22.40	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	3	0	13283	76.08	-52118376.043	526.67	540.89	14.22	0.08	14.30	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	4	0	6505	37.21	-52115296.519	540.99	563.64	22.65	0.10	22.75	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	5	0	3053	74.32	-52113605.121	563.72	575.88	12.16	0.08	12.24	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	6	0	1398	48.74	-52112691.140	575.96	582.29	6.33	0.08	6.41	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	7	0	700	68.21	-52112140.338	582.38	586.02	3.64	0.09	3.73	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	8	0	359	64.52	-52111855.559	586.11	588.24	2.13	0.09	2.22	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	9	0	211	49.72	-52111557.731	588.32	589.66	1.34	0.08	1.42	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	10	0	138	47.70	-52111356.651	589.75	590.91	1.16	0.09	1.25	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	11	0	116	22.43	-52111269.784	590.99	591.81	0.82	0.08	0.90	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	12	0	79	26.45	-52111181.196	591.89	592.49	0.60	0.08	0.68	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	13	0	82	111.76	-52110965.843	592.58	593.14	0.56	0.09	0.65	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	14	0	71	32.80	-52110865.483	593.22	593.74	0.52	0.08	0.60	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	15	0	72	55.27	-52110765.861	593.83	594.39	0.56	0.09	0.65	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	16	0	64	42.82	-52110713.165	594.47	594.95	0.48	0.08	0.56	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	17	0	72	56.42	-52110606.908	595.03	595.54	0.51	0.08	0.59	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	18	0	65	3.43	-52110596.205	595.62	596.08	0.46	0.08	0.54	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	19	0	65	6.42	-52110587.475	596.17	596.7	0.53	0.09	0.62	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	20	0	58	0.34	-52110587.016	596.78	597.24	0.46	0.08	0.54	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	21	0	61	1.00	-52110585.465	597.32	597.8	0.48	0.08	0.56	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	22	0	58	30.46	-52110554.826	597.88	598.33	0.45	0.08	0.53	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	23	0	64	4.26	-52110548.596	598.41	598.94	0.53	0.08	0.61	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	24	0	57	15.32	-52110533.240	599.03	599.48	0.45	0.09	0.54	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	25	0	63	1.06	-52110531.260	599.56	600.04	0.48	0.08	0.56	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	26	0	58	5.40	-52110525.243	600.12	600.58	0.46	0.08	0.54	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	27	0	64	2.03	-52110522.638	600.67	601.19	0.52	0.09	0.61	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	28	0	57	0.00	-52110522.477	601.27	601.72	0.45	0.08	0.53	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_510k_stress	T	CUDA	29	1	9502	31.12	-52103988.815	621.24	643.33	22.09	19.52	41.61	stage5-gpu3-t3_global_510k_stress-T-CUDA-16
+t3_global_species90_std	S	AVX512	1	0	10816	33.12	-40081875.448	244.74	252.28	7.54			stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	2	0	1919	27.79	-40076499.566	252.31	259.17	6.86	0.03	6.89	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	3	0	645	22.18	-40075160.813	259.21	263.04	3.83	0.04	3.87	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	4	0	255	17.54	-40074761.216	263.07	264.92	1.85	0.03	1.88	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	5	0	123	23.34	-40074565.156	264.95	266.18	1.23	0.03	1.26	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	6	0	79	14.02	-40074422.511	266.21	267.1	0.89	0.03	0.92	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	7	0	50	15.25	-40074349.587	267.13	267.79	0.66	0.03	0.69	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	8	0	44	21.37	-40074237.267	267.82	268.37	0.55	0.03	0.58	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	9	0	34	3.44	-40074201.887	268.41	268.92	0.51	0.04	0.55	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	10	0	26	4.97	-40074170.819	268.95	269.41	0.46	0.03	0.49	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	11	0	18	10.43	-40074149.966	269.44	269.86	0.42	0.03	0.45	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	12	0	17	5.28	-40074137.095	269.89	270.23	0.34	0.03	0.37	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	13	0	17	2.53	-40074126.963	270.27	270.57	0.30	0.04	0.34	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	14	0	15	3.84	-40074117.497	270.61	270.89	0.28	0.04	0.32	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	15	0	6	0.40	-40074115.931	270.92	271.18	0.26	0.03	0.29	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	16	0	7	0.08	-40074115.333	271.21	271.44	0.23	0.03	0.26	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	AVX512	17	1	404	15.75	-40073194.471	277.39	283.9	6.51	5.95	12.46	stage5-gpu3-t3_global_species90_std-S-AVX512-16
+t3_global_species90_std	S	CUDA	1	0	10816	33.12	-40081875.448	140.38	149.05	8.67			stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	2	0	1919	27.79	-40076499.566		157.08			8.03	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	3	0	645	22.18	-40075160.813	157.12	166.66	9.54	0.04	9.58	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	4	0	255	17.54	-40074761.216	166.69	170.39	3.70	0.03	3.73	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	5	0	123	23.34	-40074565.156	170.43	172.74	2.31	0.04	2.35	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	6	0	79	14.02	-40074422.511	172.76	174.16	1.40	0.02	1.42	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	7	0	50	15.25	-40074349.587	174.19	175.22	1.03	0.03	1.06	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	8	0	44	21.37	-40074237.267	175.25	176.06	0.81	0.03	0.84	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	9	0	34	3.44	-40074201.887	176.09	176.71	0.62	0.03	0.65	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	10	0	26	4.97	-40074170.819		177.3			0.59	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	11	0	18	10.43	-40074149.966	177.33	177.83	0.50	0.03	0.53	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	12	0	17	5.28	-40074137.095	177.86	178.23	0.37	0.03	0.40	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	13	0	17	2.53	-40074126.963		178.57			0.34	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	14	0	15	3.84	-40074117.497		178.93			0.36	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	15	0	6	0.40	-40074115.931		179.27			0.34	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	16	0	7	0.08	-40074115.333	179.29	179.56	0.27	0.02	0.29	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	S	CUDA	17	1	404	15.75	-40073194.471	184.0	191.9	7.90	4.44	12.34	stage5-gpu3-t3_global_species90_std-S-CUDA-16
+t3_global_species90_std	T	AVX512	1	0	4534	49.21	-34606157.666	266.22	271.26	5.04			stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	2	0	631	33.28	-34604935.845	271.28	276.04	4.76	0.02	4.78	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	3	0	189	15.07	-34604682.446	276.07	277.9	1.83	0.03	1.86	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	4	0	70	11.22	-34604611.806	277.93	278.72	0.79	0.03	0.82	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	5	0	28	10.26	-34604570.351	278.74	279.26	0.52	0.02	0.54	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	6	0	16	16.13	-34604547.732	279.29	279.64	0.35	0.03	0.38	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	7	0	10	10.09	-34604536.141	279.66	279.96	0.30	0.02	0.32	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	8	0	7	6.81	-34604529.107	279.99	280.23	0.24	0.03	0.27	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	9	0	6	4.84	-34604524.097	280.26	280.54	0.28	0.03	0.31	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	10	0	6	0.56	-34604523.346	280.57	280.82	0.25	0.03	0.28	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	11	0	6	0.02	-34604523.372	280.85	281.07	0.22	0.03	0.25	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	AVX512	12	1	127	4.90	-34604353.258	284.7	289.32	4.62	3.63	8.25	stage5-gpu3-t3_global_species90_std-T-AVX512-16
+t3_global_species90_std	T	CUDA	1	0	4534	49.21	-34606157.666	139.82	145.71	5.89			stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	2	0	631	33.28	-34604935.845		151.04			5.33	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	3	0	189	15.07	-34604682.446	151.07	155.41	4.34	0.03	4.37	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	4	0	70	11.22	-34604611.806	155.43	157.0	1.57	0.02	1.59	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	5	0	28	10.26	-34604570.351		157.72			0.72	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	6	0	16	16.13	-34604547.732	157.75	158.13	0.38	0.03	0.41	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	7	0	10	10.09	-34604536.141	158.16	158.5	0.34	0.03	0.37	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	8	0	7	6.81	-34604529.107	158.52	158.78	0.26	0.02	0.28	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	9	0	6	4.84	-34604524.097		159.06			0.28	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	10	0	6	0.56	-34604523.346		159.32			0.26	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	11	0	6	0.02	-34604523.372		159.56			0.24	stage5-gpu3-t3_global_species90_std-T-CUDA-16
+t3_global_species90_std	T	CUDA	12	1	127	4.90	-34604353.258	162.12	167.73	5.61	2.56	8.17	stage5-gpu3-t3_global_species90_std-T-CUDA-16

@@ -22,7 +22,7 @@ def add(label,path):
     if label=='base': d['instrument']='perf+CUPTI'
     d['key']=(d['case'],d['msa'])
     allrows.append(d)
-for folder in ('base','formal','trace','references','single','multi','grid','regression','cross'):
+for folder in ('base','formal','trace','references','single','multi','grid','medium','regression','cross'):
     for path in sorted((root/folder).glob('*.score')): add(folder,path)
 allrows.sort(key=lambda r:(cases.index(r['case']),r['msa']=='S',r['rev'],r['host'],int(r['threads']),backends.index(r['backend']),r['run']))
 for d in allrows:
@@ -49,7 +49,7 @@ table('parity.tsv','case msa host backend selected threads input_sha256 binary_s
 grouped=defaultdict(dict)
 for d in runs:
     if d['run'].split('/')[0] in ('formal','regression'):
-        grouped[d['key']][d['backend']]=d
+        grouped[d['host'],d['case'],d['msa']][d['backend']]=d
 pairs=[]
 def name(d): return d['case']+' '+d['msa']
 def resource(d):
@@ -65,7 +65,7 @@ for k,pair in grouped.items():
     a=pair['AVX512']
     assert a['host']==c['host'] and a['binary_sha256']==c['binary_sha256']
     if c['host']=='gpu3': assert c['end']<=a['start'] or a['end']<=c['start']
-    out=dict(case=k[0],msa=k[1],host=c['host'],first='CUDA' if c['start']<a['start'] else 'AVX512',sha256=c['sha256'])
+    out=dict(case=k[1],msa=k[2],host=c['host'],first='CUDA' if c['start']<a['start'] else 'AVX512',sha256=c['sha256'])
     for p in ['wall_s']+phases:
         out[p+'_cuda']=c[p]
         out[p+'_avx512']=a[p]
@@ -82,7 +82,7 @@ for k,d in peer.items():
 r+=['','## Resources','','The gpu3 formal series used 16 threads per inference with no other benchmark running. The earlier and instrumented runs are labeled separately. RSS uses the child high-water mark. VRAM is sampled with NVML by PID every 50 ms and can miss short peaks.',
     '', '| Input | Revision | Backend | Profiling | Wall s | RSS GiB | VRAM GiB |','|---|---|---|---|---:|---:|---:|']
 for d in allrows:
-    if d['host']=='gpu3' and cases.index(d['case'])>=5:
+    if d['host']=='gpu3' and cases.index(d['case'])>=4:
         r.append(f"| {name(d)} | {d['rev']} | {d['backend']} | {d.get('instrument') or 'off'} | {resource(d)} |")
 (here/'results.md').write_text('\n'.join(x.rstrip() for x in r)+'\n')
 print(len(runs),'Stage 5 runs,',len(peer),'inputs,',len(pairs),'pairs,',sum(d.get('stage4_match')=='yes' for d in runs),'frozen SHA matches')
@@ -118,7 +118,7 @@ def read_profile(folder):
 if (root/'trace').exists() and list((root/'trace').glob('*.samples')):
     original=next(x for x in allrows if x['run'].startswith('base/'))
     new=next(x for x in allrows if x['run'].startswith('trace/'))
-    normal=grouped[cases[9],'T']['CUDA']
+    normal=grouped['gpu3',cases[9],'T']['CUDA']
     old=next(x for x in before if x['case']==cases[9] and x['revision']=='stage3')
     timing+=['','## 510,871 sequences on the standard TrueMSA','','Both profiled runs use 149 Hz user-mode cpu-clock samples and CUPTI kernel activity. The formal run omits both profilers. The two samples of Stage 5 quantify run-to-run and instrumentation differences.','',
         '| Timer | S4 profiled s | S5 profiled s | S4 / S5 profiled | S5 formal s |','|---|---:|---:|---:|---:|']
@@ -145,4 +145,15 @@ if (root/'trace').exists() and list((root/'trace').glob('*.samples')):
         for sym in ordered[:7]:
             parts=[f'{d[sym]:.2f}' if sym in d else '—' for d in sets]
             timing.append(f"| {section} | {sym} | {parts[0]} | {parts[1]} |")
+fresh={r['key']:r for r in allrows if r['rev']=='stage4' and r['run'].startswith('references/')}
+rows={r['key']:r for r in runs if r['backend']=='CUDA' and r['run'].startswith('formal/')}
+if fresh:
+    timing+=['','## Full CUDA replays against the frozen binary','',
+        'Both versions used 16 threads on gpu3. These three controls use the unchanged Stage 4 binary without profiling. The separate instrumented comparison above covers standard TrueMSA. All elapsed times below are seconds.',
+        '', '| Input | Phase | Stage 4 | Stage 5 | Speedup |','|---|---|---:|---:|---:|']
+    for key,a in fresh.items():
+        if key not in rows: continue
+        b=rows[key]
+        for k in ['wall_s']+phases:
+            timing.append(f"| {name(a)} | {k} | {a[k]:.4f} | {b[k]:.4f} | {speed(a[k]/b[k])} |")
 (here/'timing.md').write_text('\n'.join(timing)+'\n')

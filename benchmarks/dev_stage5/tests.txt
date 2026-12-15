@@ -1,0 +1,123 @@
+test3.log
+Test project /dev/shm/sft_s5_build/final
+    Start 1: profile_reductions
+1/8 Test #1: profile_reductions ...............   Passed    0.03 sec
+    Start 2: deterministic_math
+2/8 Test #2: deterministic_math ...............   Passed    0.20 sec
+    Start 3: determinism
+3/8 Test #3: determinism ......................   Passed   36.27 sec
+    Start 4: cuda_likelihood
+4/8 Test #4: cuda_likelihood ..................   Passed    0.51 sec
+    Start 5: cuda_minimum
+5/8 Test #5: cuda_minimum .....................   Passed    0.26 sec
+    Start 6: cuda_joining
+6/8 Test #6: cuda_joining .....................   Passed    0.38 sec
+    Start 7: cuda_quartets
+7/8 Test #7: cuda_quartets ....................   Passed    1.43 sec
+    Start 8: cuda_parity
+8/8 Test #8: cuda_parity ......................   Passed    2.21 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  41.30 sec
+test-final.txt
+Tue Dec 15 20:19:39 UTC 2026
+Build final
+d2cca8ef846ecb689eb3c750a4c74644f5681fa6dcda43991560b2d51baeb416  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s5/final/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s5/final
+    Start 1: profile_reductions
+1/8 Test #1: profile_reductions ...............   Passed    0.03 sec
+    Start 2: deterministic_math
+2/8 Test #2: deterministic_math ...............   Passed    0.19 sec
+    Start 3: determinism
+3/8 Test #3: determinism ......................   Passed   36.05 sec
+    Start 4: cuda_likelihood
+4/8 Test #4: cuda_likelihood ..................   Passed    0.44 sec
+    Start 5: cuda_minimum
+5/8 Test #5: cuda_minimum .....................   Passed    0.27 sec
+    Start 6: cuda_joining
+6/8 Test #6: cuda_joining .....................   Passed    0.36 sec
+    Start 7: cuda_quartets
+7/8 Test #7: cuda_quartets ....................   Passed    1.38 sec
+    Start 8: cuda_parity
+8/8 Test #8: cuda_parity ......................   Passed    2.26 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  41.00 sec
+========= COMPUTE-SANITIZER
+Bit-identical NJ profile and out distances after weighted joins and resets
+========= ERROR SUMMARY: 0 errors
+========= COMPUTE-SANITIZER
+24 quartets matched CPU lengths, NNIs, split likelihoods and SH votes at accuracy 1
+24 quartets matched CPU lengths, NNIs, split likelihoods and SH votes at accuracy 2
+========= ERROR SUMMARY: 0 errors
+test-cpu.txt
+Tue Dec 15 21:40:29 UTC 2026
+Build cpu
+b91e9de10d3e334cfaf8526b791343328b0db7963bcf3dffaf27a6c6082ed8ee  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s5/cpu/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s5/cpu
+    Start 1: profile_reductions
+1/3 Test #1: profile_reductions ...............   Passed    0.03 sec
+    Start 2: deterministic_math
+2/3 Test #2: deterministic_math ...............   Passed    0.19 sec
+    Start 3: determinism
+3/3 Test #3: determinism ......................   Passed   23.39 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) =  23.63 sec
+test-san.txt
+Tue Dec 15 21:40:53 UTC 2026
+Build san
+1402261417414578d03be74d5e3edb802c9c8c228d78a200e4004ae9bb31478b  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s5/san/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s5/san
+    Start 1: profile_reductions
+1/3 Test #1: profile_reductions ...............   Passed    0.26 sec
+    Start 2: deterministic_math
+2/3 Test #2: deterministic_math ...............   Passed    0.30 sec
+    Start 3: determinism
+3/3 Test #3: determinism ......................   Passed  243.96 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) = 244.52 sec
+Gamma(20) LogLk = -1461558.637 alpha = 6.850 rescaling lengths by 1.027
+TreeCompleted
+0d0f4550e180e514cd0accdad1e8f07d790d5663b723ed38c4d9903896eeef11  /dev/shm/sft_large_work/stage5/sanitized.nwk
+verify1.txt
+gpu1 256 verified executable, input and Newick SHA-256 records
+Sanitized 5K S matches release 0d0f4550e180e514cd0accdad1e8f07d790d5663b723ed38c4d9903896eeef11
+verify3.txt
+gpu3 122 verified executable, input and Newick SHA-256 records
+coverage.txt
+Checked 22 dedicated large-run start snapshots. No other GPU processes listed.
+t1_5k_std_r1 T 50 verified 94217eab571745ae8683ab06ba24cae988312fbadee42032ba087dfb948c56cf
+t1_5k_std_r1 S 50 verified 0d0f4550e180e514cd0accdad1e8f07d790d5663b723ed38c4d9903896eeef11
+t2_L2_rvmt_r1 T 50 verified 82cd4c6ed4742d0e301bc0c12eadca864b99b7d6d01f748dd375f9e2b23dc05b
+t2_L2_rvmt_r1 S 50 verified 935ef406ee556198ab47fd46be796b24230cf79d6a8a5ad6dc506d83af9e2af1
+sg_rep_02_SG019 T 25 verified 518978600c976585b56e57d4d5c332d241c297c156b516e29190f0d58d35b89d
+sg_rep_02_SG019 S 25 verified 030e49e9711714182ef63f7a8474dc9f3e1c01b2fbd3728561b7ccb9a605b6be
+sg_rep_04_SG006 T 25 verified 0224173142e36d73df652048b25a0884ff9115db141385a64bc48eaec3600904
+sg_rep_04_SG006 S 25 verified 7718fbca96753a7d20860438d521e5493509d34055b6e4abcaa1aaceaa427b69
+sg_rep_03_SG018 T 4 verified 3c92ddda06a872c1242d8e4c5aa18e3a94b0927c53b92329593ad998be68e98a
+sg_rep_03_SG018 S 4 verified 2129fa78b238ade99011523de676af89afd15cf8cd055709388257fea9c19dba
+t1_77k_std T 2 verified f4acc0031059ab8200410e27f36b776f25bc4f86267f2a71511eef7eb1f86420
+t1_77k_std S 2 verified c56a79b86223af741d97c67bd6aec8fd2842bc17ac5bf627252ee31578074e49
+sg_rep_06_SG024 T 25 verified 86fc08b07bb25fc44869447a4ebadb1dc470ebacb20449b508da4d1e57633fc5
+sg_rep_06_SG024 S 25 verified 155dcf411c1c8e203f0e7c34d7dadf5dac38cc24ca2297cf98710d741ce2e537
+t1_77k_stress T 1 verified c2b415a018344b738d473dd26bd970b1cc2ea6a2d7b26a0fbf0ebf25ec9081b5
+t1_77k_stress S 1 verified e20e1b7b47c958ef36c24f9f17ac1b3dc4faee538ddc38dd30973f0576266d80
+t3_global_species90_std T 2 verified 0fb412667d8912bad7ffec858cf213753fdde69474ec86f439857641cc252719
+t3_global_species90_std S 2 verified 0fcccea5d67ba68d8214eebf5a376da9a6d0faaeebe210f8d77d3099d55fbb2f
+t3_global_510k_std T 3 verified c7cb930989f8e21701aa8845526b7a8f4499aaf115005bf5ba00388517250ddb
+t3_global_510k_std S 1 verified 580f35393ee90e322f764ac9238cc28f5c31de6996dbe9f9631ad331df5cecc3
+t3_global_510k_stress T 1 verified 2df8feeb2e2755d2340d03988057a87f4c125d1824be8ae4608891b54370b604
+t3_global_510k_stress S 1 verified 8c0a7fbcde69adae3c0c4fbab51b0beb5879a317978d903682bc2c178c57cb2a
+Validated 374 release measurements including 17 serial formal runs
+checkpoint-verify.txt
+Verified 274 first-build records against the new scheduler and three instrumented trial hashes.
+Paired per-round NNI counts, max deltas and log likelihoods agree on all available pairs.
+All 15 checkpoint outputs matched the corresponding phase reference.
+Exported CPU-only self samples. No samples lost in either AVX-512 recording.
+Archived files 2783

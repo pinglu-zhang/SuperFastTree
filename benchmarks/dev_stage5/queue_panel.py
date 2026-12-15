@@ -74,6 +74,11 @@ def perform(root, host, rev, i, msa, backend, threads, profile=False):
     score.write_text(json.dumps(row)+'\n')
     refs=reference(case,msa)
     if rev=='stage5' and refs: verify(row,json.loads(refs[0].read_text()))
+    if rev=='stage5':
+        for path in (work/'references').glob(f'stage4-gpu3-{case}-{msa}-CUDA-16.score'):
+            verify(row,json.loads(path.read_text()))
+        first=work/'prebalance'/root.name/score.name
+        if first.exists(): verify(row,json.loads(first.read_text()))
     if (case,msa)==(cases[9],'T'):
         original_key='stage4-gpu3-t3_global_510k_std-T-CUDA-16'
         verify(row,json.loads((work/'base/logs'/(original_key+'.json')).read_text()))

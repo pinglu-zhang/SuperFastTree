@@ -2,7 +2,7 @@
 import json,sys,tarfile
 from queue_panel import work,build,tmp,trees,here,cases,small,large,sha,phases,reference,verify
 
-dirs=['base','trace','formal','cross','single','multi','grid','regression','references','checkpoint']
+dirs=['base','trace','formal','cross','single','multi','grid','medium','regression','references','checkpoint','trial']
 host=sys.argv[1]
 if host in trees:
     root=trees[host]
@@ -35,16 +35,21 @@ if host in trees:
     sys.exit()
 assert host=='archive'
 paths=[]
-for d in dirs:
-    for path in sorted((work/d).rglob('*')):
+def evidence_folders():
+    for base in (work,work/'prebalance'):
+        for d in dirs:
+            yield base/d
+for folder in evidence_folders():
+    for path in sorted(folder.rglob('*')):
         if path.is_file() and path.suffix in {'.json','.log','.load','.start','.report','.score','.samples'}:
             paths.append(path)
 for mask in ('*.log','*.load','*.report','*.samples','*.tsv','*.txt'):
-    paths.extend(sorted(work.glob(mask)))
+    for base in (work,work/'prebalance'):
+        paths.extend(sorted(base.glob(mask)))
 with tarfile.open(here/'logs.tar.gz','w:gz') as f:
     for path in paths: f.add(path,path.relative_to(work))
 with (here/'tests.txt').open('w') as f:
-    for name in ('test3.log','test-final.txt','test-cpu.txt','test-san.txt','verify1.txt','verify3.txt'):
+    for name in ('test3.log','test-final.txt','test-cpu.txt','test-san.txt','verify1.txt','verify3.txt','coverage.txt','checkpoint-verify.txt'):
         print(name,file=f)
         print('\n'.join(x.rstrip() for x in (work/name).read_text().splitlines()).rstrip(),file=f)
     print('Archived files',len(paths),file=f)
