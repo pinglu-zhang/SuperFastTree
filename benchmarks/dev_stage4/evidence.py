@@ -30,20 +30,19 @@ for folder in ('formal','trace','baseline'):
 for n in [1,4,8,16,32]:
     for engine in backends:
         assert (cases[0],'T',engine,n) in records
-for c in ['4T','4S','5T','5S','8T']:
+for c in ['4T','4S','5T','5S']:
     for engine in ('CUDA','AVX512'):
         assert (cases[int(c[0])],c[1],engine,16) in records
-for i,name in enumerate(cases):
+for i,name in enumerate(cases[:9]):
     for kind in 'TS':
         g=[x for k,x in records.items() if (name,kind)==k[:2]]
-        if not g and i==9 and kind=='S': continue
         assert g,(name,kind)
         assert len({(x['input_sha256'],x['sha256'],x['gamma_lk']) for x in g})==1,(name,kind)
 for config in ['final','cpu','san']:
     log=b/('test-'+config+'.txt')
     assert '100% tests passed' in log.read_text()
     files.extend([log,b/(config+'.log')])
-files.extend([b/'san-5k.log',b/'probe/count.log'])
+files.extend([b/'san-5k.log',b/'probe/count.log',b/'measurements.log',b/'release.log',b/'master-stress.log'])
 for path in sorted((b/'logs').glob('*.json')):
     x=json.loads(path.read_text())
     assert sha(scratch/(path.stem+'.nwk'))==x['sha256']

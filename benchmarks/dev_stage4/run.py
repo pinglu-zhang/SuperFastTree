@@ -1,6 +1,7 @@
 """One serial queue per experiment directory. All inputs and programs live on gpu1."""
 from pathlib import Path
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -106,6 +107,10 @@ if __name__ == '__main__':
     exp,rev,folder,mode,*panel = sys.argv[1:]
     root = build/'s4'/exp
     (root/'logs').mkdir(parents=True,exist_ok=True)
+    # A queue owns its log names and runs consecutive pairs without
+    # another invocation of that experiment interleaving measurements.
+    lock = (root/'queue.lock').open('a')
+    fcntl.flock(lock,fcntl.LOCK_EX)
     binary = (build/folder/'superFastTree').resolve()
     for code in panel:
         observed = set()

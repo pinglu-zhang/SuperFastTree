@@ -2,7 +2,7 @@
 
 * [Accuracy and resource use](results.md) and [machine-readable measurements](results.tsv)
 * [Stage diagnosis](diagnosis.md), [stage snapshots](stage_diag.tsv), [all rounds](rounds.tsv), [column statistics](columns.tsv) and [exploratory comparisons](ablations.tsv)
-* [Same-host speed comparisons](timing.md), [phase ratios](pairs.tsv), [wave counts](profiles/width.tsv) and [kernel totals](profiles/kernels.tsv)
+* [Same-host speed comparisons](timing.md), [phase ratios](pairs.tsv), [wave counts](profiles/width.tsv) and [host profile](profiles/before77.report)
 * [Cross-backend hashes](parity.tsv), [test output](tests.txt), [release digest](frozen.sha256) and [measurement logs](logs.tar.gz)
 * [Replay instructions](REPRODUCE.md)
 
@@ -29,3 +29,7 @@ Stage 3 on 46.6K S submitted 2,139 NNI waves of 190,134 quartets. The median wid
 For 342 sites and 20 categories, Stage 3 used 60,664 dynamic shared bytes per block. The revised layout uses 57,920 bytes by overlaying one-shot terms on the product buffer. At 519 sites these values are 90,400 and 86,240 bytes. The 128-thread fit uses 252 registers per thread. Both layouts permit one shared-memory-resident block at a time on an SM for these sizes. The stack frame fell from 224 to 152 bytes, with zero reported register spills in both builds. All downward profiles and live ancestor slots in the 46.6K counter run fit on device. [Raw counters](profiles/waves.tsv.gz), [baseline assembly statistics](profiles/before.ptxas) and [release assembly statistics](profiles/final.ptxas) give the underlying measurements.
 
 A 32-second AVX-512 NJ sample during the gap ablation on 46.6K S attributed 39.64% of self samples to scanDistance and 36.49% to profileDist. The ablation affects a later ML phase. The [CPU sample](profiles/njCPU.report) uses 99 Hz with DWARF stacks. The full CUDA baseline on 77.5K S used 101.29 s in NJ, of which the wide and short pair kernels accounted for 12.66 and 6.92 s of measured device time. Other work includes host scans, list updates, synchronization, GPU scheduling and transfers. The traces do not isolate each of those costs at 510.9K.
+
+## Measurement cutoff
+
+The gpu1 release queue ended after both 161.1K CUDA scores. The interrupted 161.1K AVX-512 run has no timing result. The dedicated gpu3 series in [Stage 5](../dev_stage5/) takes over the large paired runs, 510.9K validation and full-program profiling. The fixed-tree comparison here isolates the effect of Stage 4 on ML-NNI. The original gpu1 records and test outputs remain in the archive.

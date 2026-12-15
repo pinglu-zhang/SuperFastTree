@@ -1,0 +1,69 @@
+Tue Dec 15 16:19:34 UTC 2026
+Build final
+303180abd42d3d20705dab387f9f31b36660e7ba91b7e817a5a1186d257d5b33  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/final/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/final
+    Start 1: profile_reductions
+1/8 Test #1: profile_reductions ...............   Passed    0.09 sec
+    Start 2: deterministic_math
+2/8 Test #2: deterministic_math ...............   Passed    0.49 sec
+    Start 3: determinism
+3/8 Test #3: determinism ......................   Passed   81.96 sec
+    Start 4: cuda_likelihood
+4/8 Test #4: cuda_likelihood ..................   Passed    1.35 sec
+    Start 5: cuda_minimum
+5/8 Test #5: cuda_minimum .....................   Passed    1.20 sec
+    Start 6: cuda_joining
+6/8 Test #6: cuda_joining .....................   Passed    1.58 sec
+    Start 7: cuda_quartets
+7/8 Test #7: cuda_quartets ....................   Passed    3.60 sec
+    Start 8: cuda_parity
+8/8 Test #8: cuda_parity ......................   Passed    5.44 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  95.72 sec
+========= COMPUTE-SANITIZER
+Bit-identical NJ profile and out distances after weighted joins and resets
+========= ERROR SUMMARY: 0 errors
+========= COMPUTE-SANITIZER
+24 quartets matched CPU lengths, NNIs, split likelihoods and SH votes at accuracy 1
+24 quartets matched CPU lengths, NNIs, split likelihoods and SH votes at accuracy 2
+========= ERROR SUMMARY: 0 errors
+Tue Dec 15 16:20:21 UTC 2026
+Build cpu
+5725a17057f13d6a6eb53cfdf16320a08389d3eaa689c28ee16b1f956dbd2a5b  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/cpu/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/cpu
+    Start 1: profile_reductions
+1/3 Test #1: profile_reductions ...............   Passed    0.03 sec
+    Start 2: deterministic_math
+2/3 Test #2: deterministic_math ...............   Passed    0.30 sec
+    Start 3: determinism
+3/3 Test #3: determinism ......................   Passed   44.10 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) =  44.44 sec
+Tue Dec 15 16:36:07 UTC 2026
+Build san
+8349cfee616a0012ed00db9b6e258fb071c087e45afbe9348cb0a44f94f39bce  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/san/superFastTree
+Test project /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/san
+    Start 1: profile_reductions
+1/3 Test #1: profile_reductions ...............   Passed    0.38 sec
+    Start 2: deterministic_math
+2/3 Test #2: deterministic_math ...............   Passed    0.44 sec
+    Start 3: determinism
+3/3 Test #3: determinism ......................   Passed  412.20 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) = 413.03 sec
+Gamma(20) LogLk = -1461558.637 alpha = 6.850 rescaling lengths by 1.027
+TreeCompleted
+0d0f4550e180e514cd0accdad1e8f07d790d5663b723ed38c4d9903896eeef11  /dev/shm/sft_large_work/stage4/sanitized.nwk
+Archived gpu1 log files 353
+Stage 4 uninstrumented measurements 46
+For each measurement, verified the binary, input and output SHA-256.
+For each input, every measured backend produced the same SHA-256 and Gamma20LogLk.
+5K T full grid verified across 5 backends and 5 thread counts.
+Largest sampled device allocation (MiB) 19826.0
+5K S sanitizer tree matches release True
