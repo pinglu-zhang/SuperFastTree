@@ -1,0 +1,91 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN12veryfasttree47_GLOBAL__N__555aa31b_14_CudaSupport_cu_9d38098615bootstrapSplitsEPKdS2_liPi' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree47_GLOBAL__N__555aa31b_14_CudaSupport_cu_9d38098615bootstrapSplitsEPKdS2_liPi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 11.402 ms
+ptxas info    : Compiling entry function '_ZN12veryfasttree47_GLOBAL__N__555aa31b_14_CudaSupport_cu_9d3809868logSitesEPdl' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree47_GLOBAL__N__555aa31b_14_CudaSupport_cu_9d3809868logSitesEPdl
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 76.254 ms
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet9selectNNIEPNS_11CudaQuartetEPNS0_6TrialsEiii' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet9selectNNIEPNS_11CudaQuartetEPNS0_6TrialsEiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 4.546 ms
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet11optimizeNNIENS0_5BlockEPKNS_11CudaQuartetEPNS0_6TrialsE' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet11optimizeNNIENS0_5BlockEPKNS_11CudaQuartetEPNS0_6TrialsE
+    152 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 252 registers, used 1 barriers, 152 bytes cumulative stack size
+ptxas info    : Compile time = 909.063 ms
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block13optimizeSidesEiiiiPdS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb0EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb1EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block8optimizeEiiRd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block9posteriorEiiidd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet10testCenterENS0_5BlockEPNS_11CudaQuartetEPNS0_6TrialsEi' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet10testCenterENS0_5BlockEPNS_11CudaQuartetEPNS0_6TrialsEi
+    152 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 234 registers, used 1 barriers, 152 bytes cumulative stack size
+ptxas info    : Compile time = 882.989 ms
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb0EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb1EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block8optimizeEiiRd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block9posteriorEiiidd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet10testSplitsENS0_5BlockEPNS_11CudaQuartetEPd' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet10testSplitsENS0_5BlockEPNS_11CudaQuartetEPd
+    192 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 250 registers, used 1 barriers, 192 bytes cumulative stack size
+ptxas info    : Compile time = 1010.555 ms
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block13optimizeSidesEiiiiPdS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb0EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb1EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block8optimizeEiiRd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block9posteriorEiiidd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet15optimizeLengthsENS0_5BlockEPNS_11CudaQuartetE' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet15optimizeLengthsENS0_5BlockEPNS_11CudaQuartetE
+    136 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 248 registers, used 1 barriers, 136 bytes cumulative stack size
+ptxas info    : Compile time = 675.096 ms
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb1EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block8optimizeEiiRd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block9posteriorEiiidd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet13scoreCherriesENS0_5BlockEPNS_11CudaQuartetE' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet13scoreCherriesENS0_5BlockEPNS_11CudaQuartetE
+    112 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 232 registers, used 1 barriers, 112 bytes cumulative stack size
+ptxas info    : Compile time = 512.754 ms
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block4pairILb0EEEdiidPdb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block9posteriorEiiidd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet9prepareUpENS0_5BlockEPKNS_11CudaQuartetE' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet9prepareUpENS0_5BlockEPKNS_11CudaQuartetE
+    112 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 232 registers, used 1 barriers, 112 bytes cumulative stack size
+ptxas info    : Compile time = 391.185 ms
+ptxas info    : Function properties for _ZNK12veryfasttree7quartet5Block9posteriorEiiidd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN12veryfasttree7quartet12gatherInputsENS0_5BlockEPKNS_11CudaQuartetE' for 'sm_120'
+ptxas info    : Function properties for _ZN12veryfasttree7quartet12gatherInputsENS0_5BlockEPKNS_11CudaQuartetE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers
+ptxas info    : Compile time = 5.503 ms

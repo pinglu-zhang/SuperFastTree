@@ -1,0 +1,13 @@
+2026-12-15T16:24:52Z
+gpu1 dev a33a52b16aca2277bd02ad392b1ac47ced720615
+Windows dev 9a79b71f0b76a32c8fdcf25f5c48b5130436a0bd
+Both code commits have Git tree 5e3c8dd6861ce4db9015b9a5f2796c2ccb5eb353
+Source subtree e34073201bda1466560b980554996b2111242773
+303180abd42d3d20705dab387f9f31b36660e7ba91b7e817a5a1186d257d5b33  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/final/superFastTree
+5725a17057f13d6a6eb53cfdf16320a08389d3eaa689c28ee16b1f956dbd2a5b  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s4/cpu/superFastTree
+fc8e5b5435e24b0c17855ab9aafc2258e819555db3977fe30fb8281ae919e4fd  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s3/master/superFastTree
+e6699319321cb517bd5a01d2f40f83f96b14a7907613af5473f796581a91b67b  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s3/test/superFastTree
+760ac9b3981290d641a2fb2ed42b3e38cf12a1ca4ba3a15687c40ebbf9c844a5  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s3/fast_score_unified
+42ab665514e0770b537d659cadce74dabfde0ddb4f6209e315935fbcdddd9b24  /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s3/profiler.so
+master ref 0662d113af5373ac2030a3365e30afed30b918c6
+bin/superFastTree inode=39212619547 bytes=9729208 change=2026-12-15+11:37:29.3536744240 modified=2026-12-15+11:37:29.3536744240 UTC

@@ -1,0 +1,14 @@
+f38b2761ba78fb311512ca16dcdb982402dddc75ea2fca97a9743779880a314a  /dev/shm/sft_large_work/stage4/path-latency.nwk
+SFT timing ml_len 14.316536
+SFT timing ml_nni 15.843260
+CUPTI kernel 394 7705900551 veryfasttree::quartet::optimizeNNI(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*)
+f38b2761ba78fb311512ca16dcdb982402dddc75ea2fca97a9743779880a314a  /dev/shm/sft_large_work/stage4/split-latency.nwk
+SFT timing ml_len 19.078579
+SFT timing ml_nni 12.617187
+CUPTI kernel 788 738518147 veryfasttree::quartet::testCenter(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*, veryfasttree::quartet::Trials*, int)
+CUPTI kernel 788 3761652841 veryfasttree::quartet::optimizeNNI(veryfasttree::quartet::Block, veryfasttree::CudaQuartet const*, veryfasttree::quartet::Trials*)
+CUPTI kernel 788 2676222 veryfasttree::quartet::selectNNI(veryfasttree::CudaQuartet*, veryfasttree::quartet::Trials*, int, int, int)
+05f8bf1fdd68b0f68223044e2f5b984b116c7948ef4e1752fb82f979aaaacb31  /dev/shm/sft_large_work/stage4/test-latency.nwk
+SFT timing ml_len 30.444485
+SFT timing ml_nni 26.192934
+CUPTI kernel 394 15710185268 veryfasttree::quartet::optimizeNNI(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*)

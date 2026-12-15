@@ -1,0 +1,8 @@
+Tue Dec 15 15:44:25 UTC 2026
+memory.free [MiB], utilization.gpu [%]
+15735 MiB, 0 %
+4277fa82e74ebddc5b48dac0a903a230a33c06572a2f43e1ecc967032124125a  /dev/shm/sft_large_work/stage4/sg_rep_03_SG018.nwk
+Tue Dec 15 15:46:50 UTC 2026
+memory.free [MiB], utilization.gpu [%]
+46120 MiB, 23 %
+8b176c5d6c08c6a1ce96a8abcb25aeaf1a0218eaaa36a3f7dc99289870c684a3  /dev/shm/sft_large_work/stage4/t1_77k_std.nwk

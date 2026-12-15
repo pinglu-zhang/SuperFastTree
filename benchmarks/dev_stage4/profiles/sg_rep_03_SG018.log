@@ -1,0 +1,49 @@
+Command: /personal_fast_storage/MUSCLE5-GPU/vft_opt/build_dev/s3/test/superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -log /dev/shm/sft_large_work/stage4/sg_rep_03_SG018.rounds -out /dev/shm/sft_large_work/stage4/sg_rep_03_SG018.nwk /dev/shm/sft_large_panel/sg_rep_03_SG018/sm_none0_gap90.afa
+superFastTree Version 0.1.0 (based on VeryFastTree 4.0.5) (OpenMP, AVX512, CUDA) Double precision with CUDA using threads(16) level 4 deterministic
+Alignment: /dev/shm/sft_large_panel/sg_rep_03_SG018/sm_none0_gap90.afa
+ML-NNI round 1: LogLk = -6318022.966 NNIs 7932 max delta 40.94 Time 81.75
+ML-NNI round 2: LogLk = -6314586.893 NNIs 2506 max delta 54.70 Time 95.36
+ML-NNI round 3: LogLk = -6313751.818 NNIs 995 max delta 28.65 Time 103.89
+ML-NNI round 4: LogLk = -6313490.558 NNIs 379 max delta 15.25 Time 108.81
+ML-NNI round 5: LogLk = -6313357.667 NNIs 172 max delta 16.29 Time 111.76
+ML-NNI round 6: LogLk = -6313323.103 NNIs 83 max delta 6.17 Time 113.90
+ML-NNI round 7: LogLk = -6313302.881 NNIs 59 max delta 6.26 Time 115.47
+ML-NNI round 8: LogLk = -6313235.871 NNIs 40 max delta 61.11 Time 116.82
+ML-NNI round 9: LogLk = -6313233.153 NNIs 26 max delta 1.35 Time 117.76
+ML-NNI round 10: LogLk = -6313232.010 NNIs 22 max delta 1.20 Time 118.72
+ML-NNI round 11: LogLk = -6313231.845 NNIs 21 max delta 0.25 Time 119.62
+ML-NNI round 12: LogLk = -6313231.836 NNIs 18 max delta 0.01 Time 120.42
+ML-NNI round 13: LogLk = -6312347.002 NNIs 595 max delta 16.83 Time 135.03 (final)
+Gamma(20) LogLk = -6312033.899 alpha = 2.467 rescaling lengths by 1.000
+Total time: 144.28 seconds Unique: 46614/46615 Bad splits: 145/46611 Worst delta-LogLk 19.144
+SFT timing top_hits 1.700807
+SFT timing nj 24.826430
+SFT timing me_nni 4.953569
+SFT timing me_spr 16.971016
+SFT timing ml_len 11.509268
+SFT timing ml_nni 63.966768
+SFT timing site_lk 2.735969
+SFT timing support 4.694093
+SFT timing gamma 0.009752
+CUPTI dropped 0
+CUPTI kernel 2699 168792875 veryfasttree::(anonymous namespace)::distancePairs(veryfasttree::(anonymous namespace)::MEProfiles, veryfasttree::CudaQuartet const*, veryfasttree::CudaDistance*)
+CUPTI kernel 22611 304279212 veryfasttree::(anonymous namespace)::average(veryfasttree::(anonymous namespace)::MEProfiles, veryfasttree::CudaQuartet const*)
+CUPTI kernel 48 134929088 veryfasttree::(anonymous namespace)::bootstrapSplits(double const*, double const*, long, int, int*)
+CUPTI kernel 48 2789244 veryfasttree::(anonymous namespace)::logSites(double*, long)
+CUPTI kernel 51133 2013230881 veryfasttree::(anonymous namespace)::shortPairs(veryfasttree::(anonymous namespace)::Profiles, int const*, int const*, veryfasttree::CudaDistance*)
+CUPTI kernel 46611 783435859 veryfasttree::(anonymous namespace)::joinProfile(veryfasttree::(anonymous namespace)::Profiles, int, int, int, double, int)
+CUPTI kernel 1635 2555584370 veryfasttree::(anonymous namespace)::profilePairs(veryfasttree::(anonymous namespace)::Profiles, int const*, int const*, int, unsigned long, veryfasttree::CudaDistance*)
+CUPTI kernel 3926 13904118 veryfasttree::(anonymous namespace)::fillDistances(veryfasttree::(anonymous namespace)::Profiles)
+CUPTI kernel 127 667249598 veryfasttree::(anonymous namespace)::resetOut(veryfasttree::(anonymous namespace)::Profiles, int, int const*)
+CUPTI kernel 682 78045213 veryfasttree::(anonymous namespace)::leafPairs(veryfasttree::(anonymous namespace)::Profiles, int const*, int const*, int, veryfasttree::CudaDistance*)
+CUPTI kernel 16 77860878 veryfasttree::(anonymous namespace)::branchLogLk(veryfasttree::CudaTree, veryfasttree::CudaBranch const*, double const*, int, long const*, double, double*)
+CUPTI kernel 33 368418 void veryfasttree::(anonymous namespace)::copyProfiles<false>(veryfasttree::CudaTree, int const*, double*)
+CUPTI kernel 183 2718046 void veryfasttree::(anonymous namespace)::copyProfiles<true>(veryfasttree::CudaTree, int const*, double*)
+CUPTI kernel 6 143086100 veryfasttree::(anonymous namespace)::fold(double const*, int, int, int, bool, double*, int)
+CUPTI kernel 149 223146560 void veryfasttree::(anonymous namespace)::level<false>(veryfasttree::CudaTree, veryfasttree::CudaBranch const*, double const*, int, long const*, double, double*, int)
+CUPTI kernel 270 2576259561 void veryfasttree::(anonymous namespace)::level<true>(veryfasttree::CudaTree, veryfasttree::CudaBranch const*, double const*, int, long const*, double, double*, int)
+CUPTI kernel 48 4397610095 veryfasttree::quartet::testSplits(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*, double*)
+CUPTI kernel 2139 55976851362 veryfasttree::quartet::optimizeNNI(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*)
+CUPTI kernel 33 19935777 veryfasttree::quartet::scoreCherries(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*)
+CUPTI kernel 1106 8141462968 veryfasttree::quartet::optimizeLengths(veryfasttree::quartet::Block, veryfasttree::CudaQuartet*)
+CUPTI kernel 27704 3250819573 veryfasttree::quartet::prepareUp(veryfasttree::quartet::Block, veryfasttree::CudaQuartet const*)
