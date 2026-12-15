@@ -585,6 +585,19 @@ namespace veryfasttree {
 
         // The out-profile has one dense vector per site.
         void setCodeDist(Profile &profile, int64_t site);
+        void codeDistances(numeric_t *f, numeric_t *dist);
+        struct ScanSite {
+            numeric_t *freq;
+            const numeric_t *scores;
+            numeric_t weight;
+            int64_t pos;
+        };
+        struct ScanRow {
+            std::vector<ScanSite> sites;
+            std::vector<numeric_t> scores;
+        };
+        void prepareScan(int64_t node, int64_t count, ScanRow &scan);
+        void scanDistance(int64_t nActive, Besthit &hit, const ScanRow &scan);
 
         void prepareOutDistances(int64_t queries);
 

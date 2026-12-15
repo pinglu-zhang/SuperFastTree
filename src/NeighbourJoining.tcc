@@ -890,8 +890,10 @@ AbsNeighbourJoining(void)::normalizeFreq(numeric_t freq[], DistanceMatrix <Preci
 }
 
 AbsNeighbourJoining(void)::setCodeDist(Profile &profile, int64_t site) {
-    const numeric_t *f = profile.vectors + site * nCodeSize;
-    numeric_t *dist = profile.codeDist + site * options.nCodes;
+    codeDistances(profile.vectors + site * nCodeSize, profile.codeDist + site * options.nCodes);
+}
+
+AbsNeighbourJoining(void)::codeDistances(numeric_t *f, numeric_t *dist) {
     const auto &rot = distanceMatrix.eigeninv;
     const auto &eigen = distanceMatrix.eigenval;
     // Vectorize across codes, using the transpose of codeFreq to read contiguous
@@ -907,7 +909,7 @@ AbsNeighbourJoining(void)::setCodeDist(Profile &profile, int64_t site) {
         }
     } else {
         for (int k = 0; k < options.nCodes; ++k) {
-            dist[k] = operations.vector_multiply3_sum(profile.vectors + site * nCodeSize,
+            dist[k] = operations.vector_multiply3_sum(f,
                                                      distanceMatrix.codeFreq[k], distanceMatrix.eigenval, options.nCodes);
         }
     }
@@ -3931,10 +3933,72 @@ AbsNeighbourJoining(void)::pathToRoot(int64_t node, std::vector<int64_t> &path) 
     }
 }
 
+// Every candidate in a row shares the same first profile. Decode it once,
+// computing the 20 possible code products only at mixed positions. Never
+// reassociate the eigenvalue product or the ordered sum over sites.
+AbsNeighbourJoining(void)::prepareScan(int64_t node, int64_t count, ScanRow &scan) {
+    if (!distanceMatrix || options.nCodes != 20 || node < nSeqs || count < 2 * MAXCODES) return;
+    auto &p = profiles[node];
+    scan.sites.reserve(nPos);
+    scan.scores.resize(p.nVectors * MAXCODES);
+    int64_t j = 0;
+    for (int64_t i = 0; i < nPos; ++i) {
+        if (p.weights[i] <= 0) continue;
+        const int c = p.codes[i];
+        if (c == NOCODE) {
+            auto *f = p.vectors + j * nCodeSize;
+            auto *row = scan.scores.data() + j++ * MAXCODES;
+            codeDistances(f, row);
+            scan.sites.push_back({f, row, p.weights[i], i});
+        } else {
+            scan.sites.push_back({distanceMatrix.codeFreq[c], distanceMatrix.distances[c], p.weights[i], i});
+        }
+    }
+}
+
+AbsNeighbourJoining(void)::scanDistance(int64_t nActive, Besthit &hit, const ScanRow &scan) {
+    if (scan.sites.empty()) return setDistCriterion(nActive, hit);
+    auto &p = profiles[hit.j];
+    double sum = 0, total = 0;
+    if (hit.j < nSeqs) {
+        for (const auto &s : scan.sites) {
+            const int c = p.codes[s.pos];
+            if (c == NOCODE) continue;
+            total += s.weight;
+            sum += double(s.weight) * s.scores[c];
+        }
+    } else {
+        int64_t j = 0, pos = 0;
+        for (const auto &s : scan.sites) {
+            while (pos < s.pos) {
+                j += (p.codes[pos] == NOCODE) & (p.weights[pos] > 0);
+                ++pos;
+            }
+            const int c = p.codes[pos];
+            const numeric_t w = p.weights[pos++];
+            if (w <= 0) continue;
+            const double weight = s.weight * w;
+            total += weight;
+            const double d = c == NOCODE
+                ? operations.vector_multiply3_sum(s.freq, p.vectors + j++ * nCodeSize, distanceMatrix.eigenval, 20)
+                : s.scores[c];
+            sum += weight * d;
+        }
+    }
+    debug().profileOps++;
+    hit.weight = total > 0 ? total : 0.01;
+    hit.dist = total > 0 ? sum / total : 1.0;
+    hit.dist -= diameter[hit.i] + diameter[hit.j];
+    hit.dist += options.constraintWeight * (double) joinConstraintPenalty(hit.i, hit.j);
+    setCriterion(nActive, hit);
+}
+
 AbsNeighbourJoining(void)::setBestHit(int64_t node, int64_t nActive, Besthit &bestjoin, Besthit allhits[]) {
     assert(parent[node] < 0);
     const Besthit empty = {node, -1, 0, (numeric_t) 1e20, (numeric_t) 1e20};
     bestjoin = empty;
+    ScanRow scan;
+    prepareScan(node, nActive, scan);
     #pragma omp parallel num_threads(std::min(16, options.threads))
     {
         Besthit best = empty;
@@ -3950,7 +4014,7 @@ AbsNeighbourJoining(void)::setBestHit(int64_t node, int64_t nActive, Besthit &be
             // Top-hit lists include self distances, but the join must exclude self.
             sv.i = node;
             sv.j = j;
-            setDistCriterion(nActive, sv);
+            scanDistance(nActive, sv, scan);
             if (j != node && CompareHitsByCriterion()(sv, best)) {
                 best = sv;
             }
@@ -5227,6 +5291,7 @@ AbsNeighbourJoining(void)::uniqueBestHits(int64_t nActive, HitWorkspace &work) {
 }
 
 AbsNeighbourJoining(void)::scoreBestHits(int64_t nActive, std::vector<Besthit> &out, const CudaDistance *row) {
+    ScanRow scan;
     // During a refresh the outer loop already owns one hit list per worker.
     // Otherwise the list has a single precomputed endpoint and distinct partners.
     auto score = [&](Besthit &hit) {
@@ -5239,7 +5304,7 @@ AbsNeighbourJoining(void)::scoreBestHits(int64_t nActive, std::vector<Besthit> &
                 return;
             }
 #endif
-            setDistCriterion(nActive, hit);
+            scanDistance(nActive, hit, scan);
         } else {
             setCriterion(nActive, hit);
         }
@@ -5247,6 +5312,7 @@ AbsNeighbourJoining(void)::scoreBestHits(int64_t nActive, std::vector<Besthit> &
 #if USE_CUDA
     if (gpu && !row && out.size() >= 64 && batchCandidates(out, nActive, false)) return;
 #endif
+    if (!row && !out.empty()) prepareScan(out.front().i, out.size(), scan);
     if (outprofile.codeDistDirty && !omp_get_level()) {
         const int64_t stale = nActive + (int64_t) (nActive * options.staleOutLimit);
         int64_t expired = 0;
