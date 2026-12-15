@@ -56,17 +56,17 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     if (options.extension != "CUDA" || sizeof(numeric_t) != sizeof(double) || nCons ||
         options.nCodes != 20 || options.diskComputing || options.verbose > 1 ||
         options.slow || cuts.empty()) return false;
-    // A quartet block has a serial likelihood fold. Narrow frontiers and
-    // heavily pruned rounds cost more to transfer than to score on the host.
-    const int minWidth = options.threads * (ml ? 16 : 32);
-    if ((int) cuts.size() < minWidth) return false;
-    if (nni && std::count(traversal.begin(), traversal.end(), ibool(true)) * 4 > nSeqs) return false;
+    // The frontier is fixed by the topology, independent of OpenMP.
+    if (cuts.size() < 16) return false;
     if (ml) {
-        // The first length round starts with fractional, distance-model
-        // profiles. Only subsequent rounds have binary gap masks.
-        if (!transmat || options.fastexp || (!nni && !likelihood) ||
-            nPos + 40 * rates.rates.size() + 1 > 6144) return false;
-    } else if (!distanceMatrix || options.bionj) return false;
+        if (!transmat || options.fastexp || nPos + 40 * rates.rates.size() + 1 > 6144) return false;
+    } else {
+        if (!distanceMatrix || options.bionj) return false;
+        // ME scores just six distances per quartet and transfers both
+        // directions of the dense tree. Thin or pruned rounds favor SIMD.
+        if (cuts.size() < 128 || std::count(traversal.begin(), traversal.end(), ibool(true)) * 4 > nSeqs)
+            return false;
+    }
 
     struct Cursor {
         int cut, next, branch, current;
@@ -75,16 +75,15 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     std::vector<Cursor> cursors;
     for (int cut : cuts) cursors.emplace_back(cut);
     const int width = cursors.size();
-    std::unique_ptr<CudaQuartets> search;
+    int capacity = std::min<int64_t>(nSeqs, 16 * width);
+    CudaQuartets *search = nullptr;
     std::unique_ptr<CudaMinimum> minimum;
     if (ml) {
-        const std::vector<double> cat(rates.rates.begin(), rates.rates.end());
-        search.reset(new CudaQuartets(cudaTree(), cat.size(), cat.data(), rates.ratecat.data(),
-                                      options.mlAccuracy, width, nSeqs));
+        search = &cudaQuartets(width, capacity);
     } else {
         std::vector<const char *> leaves(nSeqs);
         for (int i = 0; i < nSeqs; ++i) leaves[i] = profiles[i].codes;
-        minimum.reset(new CudaMinimum(nSeqs, nPos, cudaDistanceMatrix(), leaves, width));
+        minimum.reset(new CudaMinimum(nSeqs, nPos, cudaDistanceMatrix(), leaves, width, capacity));
         transferMinimum(*minimum, true);
     }
     auto *jobs = ml ? search->jobs() : minimum->jobs();
@@ -92,8 +91,16 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         if (ml) search->prepareUp(count);
         else minimum->prepareUp(count);
     };
-    auto up = [&](int node) { return int(nSeqs - node - 1); };
-    std::vector<ibool> cached(maxnode, false);
+    // Negative job IDs refer to live ancestor slots. Recycle on exactly the
+    // same invalidations as getUpProfile(), including holes after a swap.
+    std::vector<int> slots(maxnode), freeSlots;
+    int allocated = 0;
+    auto release = [&](int node) {
+        if (slots[node]) {
+            freeSlots.push_back(slots[node]);
+            slots[node] = 0;
+        }
+    };
     std::vector<int> work, rising, refresh, ancestors;
     std::vector<int> level(maxnode);
     auto rebuild = [&](const std::vector<int> &nodes) {
@@ -101,6 +108,7 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         for (int node : nodes) {
             auto &q = jobs[j++];
             q.node[0] = node;
+            if (ml) staleML[node] = true;
             for (int k = 0; k < 2; ++k) {
                 int id = child[node].child[k];
                 q.node[k + 2] = id;
@@ -144,8 +152,8 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
             if (!advance(cursor, rises)) continue;
             int node = cursor.current;
             if (rises) {
-                for (int k = 0; k < 2; ++k) cached[child[node].child[k]] = false;
-                cached[node] = false;
+                for (int k = 0; k < 2; ++k) release(child[node].child[k]);
+                release(node);
                 rising.push_back(node);
             } else work.push_back(node);
         }
@@ -158,14 +166,23 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         ancestors.clear();
         for (int node : work) {
             int p = nni ? parent[node] : node;
-            if (cached[p]) continue;
+            if (slots[p]) continue;
             const auto start = ancestors.size();
             for (; p != root; p = parent[p]) {
-                if (cached[p]) continue;
-                cached[p] = true;
+                if (slots[p]) continue;
+                if (freeSlots.empty()) slots[p] = -(++allocated);
+                else {
+                    slots[p] = freeSlots.back();
+                    freeSlots.pop_back();
+                }
                 ancestors.push_back(p);
             }
             std::reverse(ancestors.begin() + start, ancestors.end());
+        }
+        if (allocated > capacity) {
+            capacity = std::min<int64_t>(nSeqs, std::max(allocated, capacity + capacity / 2));
+            if (ml) search->reserveUp(capacity);
+            else minimum->reserveUp(capacity);
         }
         std::vector<std::vector<int>> levels;
         for (int p : ancestors) {
@@ -180,9 +197,9 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
                 int64_t ids[4];
                 setupABCD(node, nullptr, nullptr, ids, ml);
                 auto &q = jobs[j++];
-                q.node[0] = up(node);
+                q.node[0] = slots[node];
                 q.node[2] = ids[2];
-                q.node[3] = parent[node] == root ? int(ids[3]) : up(ids[3]);
+                q.node[3] = parent[node] == root ? int(ids[3]) : slots[ids[3]];
                 q.length[2] = branchlength[ids[2]];
                 q.length[3] = branchlength[ids[3]];
                 level[node] = 0;
@@ -206,12 +223,12 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
             if (nni) {
                 const int c = sibling(node);
                 q.node[2] = c;
-                q.node[3] = up(parent[node]);
+                q.node[3] = slots[parent[node]];
                 q.length[2] = branchlength[c];
                 q.length[3] = branchlength[parent[node]];
                 q.length[4] = branchlength[node];
             } else {
-                q.node[2] = up(node);
+                q.node[2] = slots[node];
                 q.node[3] = node;
                 q.length[2] = branchlength[node];
             }
@@ -225,7 +242,8 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
                 branchlength[q.node[0]] = q.length[0];
                 branchlength[q.node[1]] = q.length[1];
                 branchlength[node] = q.length[2];
-                cached[node] = false;
+                staleML[node] = true;
+                release(node);
             }
             continue;
         }
@@ -257,18 +275,21 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
                 for (double &v : criteria) v = -v;
             }
             applyNNI(node, ids, choice, ml, lengths, criteria, *stats, changes, maxDelta);
-            for (int k = 0; k < 3; ++k) cached[ids[k]] = false;
+            for (int k = 0; k < 3; ++k) release(ids[k]);
             if (choice != ABvsCD) {
-                cached[node] = cached[ids[3]] = false;
+                release(node);
+                release(ids[3]);
                 const int uncle = sibling(ids[3]);
-                if (uncle >= 0) cached[uncle] = false;
+                if (uncle >= 0) release(uncle);
                 refresh.push_back(ids[3]);
             }
         }
         rebuild(work);
         rebuild(refresh);
     }
-    if (ml) cudaDownloadProfiles();
-    else transferMinimum(*minimum, false);
+    if (ml) {
+        search->wait();
+        fetchCollar(traversal);
+    } else transferMinimum(*minimum, false);
     return true;
 }

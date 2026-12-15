@@ -9,32 +9,62 @@ AbsNeighbourJoining(void)::finishCudaHit(Besthit &hit, const CudaDistance &d, in
     setCriterion(active, hit);
 }
 
-AbsNeighbourJoining(void)::batchCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
-    auto &ids = gpu->cols;
-    ids.clear();
+AbsNeighbourJoining(void)::finishCudaOut(int node, const CudaDistance &d, int64_t active) {
+    Besthit hit{};
+    hit.weight = d.weight ? d.weight : 0.01;
+    hit.dist = d.weight ? d.top / d.weight : 1.0;
+    finishOutDistance(node, active, hit);
+}
+
+AbsNeighbourJoining(bool)::batchCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
+    if (!queueCandidates(hits, active, changedOnly)) return false;
+    finishCandidates(hits, active, changedOnly);
+    return true;
+}
+
+AbsNeighbourJoining(bool)::queueCandidates(const std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
+    auto &rows = gpu->rows;
+    rows.clear();
+    if (hits.size() < 64) return false;
     const auto needsDistance = [&](const Besthit &h) {
         return changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0;
     };
     const int64_t stale = active + (int64_t) (active * options.staleOutLimit);
-    for (auto &h : hits) if (nOutDistActive[h.j] > stale) ids.push_back(h.j);
-    int out = -1;
-    if (!ids.empty()) {
-        const auto *distances = gpu->pairs(&out, 1, ids.data(), ids.size());
-        for (int j : ids) {
-            const auto &d = *distances++;
-            Besthit hit{};
-            hit.weight = d.weight ? d.weight : 0.01;
-            hit.dist = d.weight ? d.top / d.weight : 1.0;
-            finishOutDistance(j, active, hit);
-        }
+    int changed = 0, expired = 0;
+    for (const auto &h : hits) {
+        changed += needsDistance(h);
+        expired += nOutDistActive[h.j] > stale;
     }
+    // Only actual scans count toward the offload threshold. Small rows use
+    // the host profiles, which the join maintains for BIONJ in any case.
+    // Piggyback a few stale partners when both rows fit the short-pair kernel.
+    const bool scan = changed >= 64;
+    const bool refresh = expired >= 64 || (scan && expired && changed + expired < 256);
+    if (!scan && !refresh) return false;
+    auto &ids = gpu->cols;
     ids.clear();
-    for (auto &h : hits) if (needsDistance(h)) ids.push_back(h.j);
-    int node = hits.front().i;
-    const auto *distances = ids.empty() ? nullptr : gpu->pairs(&node, 1, ids.data(), ids.size());
+    for (const auto &h : hits)
+        if ((scan && needsDistance(h)) || (refresh && nOutDistActive[h.j] > stale)) ids.push_back(h.j);
+    if (refresh) rows.push_back(-1);
+    if (scan) rows.push_back(hits.front().i);
+    gpu->submit(rows.data(), rows.size(), ids.data(), ids.size());
+    return true;
+}
+
+AbsNeighbourJoining(void)::finishCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
+    const bool refresh = gpu->rows.front() == -1, scan = gpu->rows.back() >= 0;
+    const int64_t stale = active + (int64_t) (active * options.staleOutLimit);
+    const auto *distances = gpu->collect();
+    const auto *scores = distances + (refresh ? gpu->cols.size() : 0);
+    int k = 0;
     for (auto &h : hits) {
-        if (needsDistance(h)) finishCudaHit(h, *distances++, active);
+        const bool update = refresh && nOutDistActive[h.j] > stale;
+        const bool score = changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0;
+        if (update) finishCudaOut(h.j, distances[k], active);
+        if (scan && score) finishCudaHit(h, scores[k], active);
+        else if (score) setDistCriterion(active, h);
         else setCriterion(active, h);
+        k += update || (scan && score);
     }
 }
 
@@ -45,18 +75,13 @@ AbsNeighbourJoining(void)::refreshDistances(int64_t node, int64_t active, std::v
         if (parent[j] < 0) ids.push_back(j);
         else all[j] = {-1, -1, 0, (numeric_t) 1e20, (numeric_t) 1e20};
     }
-    int out = -1;
-    const auto *distances = gpu->pairs(&out, 1, ids.data(), ids.size());
+    const int rows[] = {-1, int(node)};
+    const auto *distances = gpu->pairs(rows, 2, ids.data(), ids.size());
     for (int j : ids) {
         const auto &d = *distances++;
         if (nOutDistActive[j] == active) continue;
-        Besthit hit{};
-        hit.weight = d.weight ? d.weight : 0.01;
-        hit.dist = d.weight ? d.top / d.weight : 1.0;
-        finishOutDistance(j, active, hit);
+        finishCudaOut(j, d, active);
     }
-    int query = node;
-    distances = gpu->pairs(&query, 1, ids.data(), ids.size());
     for (int j : ids) {
         all[j].i = node;
         all[j].j = j;

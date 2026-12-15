@@ -67,6 +67,13 @@ def main():
         alignment(sparse, "ACDEFGHIKLMNPQRSTVWY" + "-" * 60, 67, 322)
         check(binary, work, threads, "sparse", sparse,
               ["-double-precision", "-lg", "-cat", "1", "-sprlength", "4"])
+        # A short move radius leaves multiple independent interiors even on
+        # this small tree. Compare deferred swaps and collar refreshes with
+        # the serial, eagerly recomputed level-3 traversal.
+        spr = work / "spr.fa"
+        alignment(spr, "ACDEFGHIKLMNPQRSTVWY---", 257, 31)
+        check(binary, work, threads, "spr-cuts", spr,
+              ["-double-precision", "-sprlength", "2", "-noml", "-nosupport"])
         check(binary, work, threads, "second", aa, ["-fastest", "-2nd", "-threads-mode", "0"])
         check(binary, work, threads, "nucleotide", nt, ["-nt", "-gamma", "-notop"])
         check(binary, work, threads, "constraints", nt,

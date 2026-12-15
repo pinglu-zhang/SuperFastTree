@@ -1,6 +1,6 @@
 #include "CudaMinimum.h"
 #include "CudaMemory.cuh"
-#include "CudaReductions.h"
+#include "CudaJoinProfile.cuh"
 #include <algorithm>
 
 namespace veryfasttree {
@@ -31,8 +31,6 @@ struct MEProfiles {
     }
 };
 
-// Resolve packed codes before averaging. A lone mixed site still needs
-// renormalization after weighting to preserve the CPU arithmetic exactly.
 __global__ void average(MEProfiles profiles, const CudaQuartet *jobs) {
     const int pos = blockIdx.y * blockDim.x + threadIdx.x;
     if (pos >= profiles.sites) return;
@@ -41,29 +39,7 @@ __global__ void average(MEProfiles profiles, const CudaQuartet *jobs) {
     double wa, wb;
     const double *fa = profiles.get(ids[2], pos, ca, wa);
     const double *fb = profiles.get(ids[3], pos, cb, wb);
-    CudaSite &out = profiles.at(ids[0], pos);
-    const double a = 0.5 * wa, b = 0.5 * wb;
-    out.weight = a + b;
-    int code = gap;
-    if (out.weight > 0) {
-        if (wa > 0 && ca != gap && (wb <= 0 || ca == cb)) code = ca;
-        else if (wa <= 0 && wb > 0 && cb != gap) code = cb;
-    }
-    out.code = code;
-    if (out.weight <= 0 || code != gap) return;
-    double f[20];
-    #pragma unroll
-    for (int i = 0; i < 20; ++i) {
-        if (wa > 0) {
-            f[i] = fa[i] * a;
-            if (wb > 0) f[i] += fb[i] * b;
-        } else f[i] = fb[i] * b;
-    }
-    const double total = dot20(f, profiles.matrix->total);
-    const double scale = 1.0 / total;
-    #pragma unroll
-    for (int i = 0; i < 20; ++i)
-        out.freq[i] = total > Constants::fPostTotalToleranceDouble ? f[i] * scale : profiles.matrix->freq[0][i];
+    weightedJoin(profiles.at(ids[0], pos), *profiles.matrix, ca, wa, fa, cb, wb, fb, 0.5);
 }
 
 __global__ void distancePairs(MEProfiles profiles, const CudaQuartet *jobs, CudaDistance *result) {
@@ -111,19 +87,20 @@ struct CudaMinimum::Storage {
     DeviceBuffer<CudaQuartet> work;
     DeviceBuffer<CudaDistance> results;
     PinnedBuffer<CudaSite> staging;
-    PinnedBuffer<CudaQuartet> queue;
+    PinnedBuffer<CudaQuartet> queue, pending;
+    size_t queued = 0;
     PinnedBuffer<CudaDistance> host;
     MEProfiles profiles;
-    Storage(int n, int l, int cap)
+    Storage(int n, int l, int cap, int upCapacity)
         : chunkSize(std::min(n, std::max(1, int((16ULL << 20) / (size_t(l) * sizeof(CudaSite)))))),
-          codes(size_t(n) * l), matrix(1), down(codes.size()), up(codes.size()), work(cap),
-          results(cap * 6), staging(size_t(chunkSize) * l), queue(cap), host(results.size()),
+          codes(size_t(n) * l), matrix(1), down(codes.size()), up(size_t(upCapacity) * l), work(cap),
+          results(cap * 6), staging(size_t(chunkSize) * l), queue(cap), pending(8 * cap), host(results.size()),
           profiles{n, l, codes.data(), matrix.data(), down.data(), up.data()} {}
 };
 
 CudaMinimum::CudaMinimum(int n, int l, const CudaDistanceMatrix &matrix,
-                         const std::vector<const char *> &codes, int capacity)
-    : storage(new Storage(n, l, capacity)) {
+                         const std::vector<const char *> &codes, int capacity, int upCapacity)
+    : storage(new Storage(n, l, capacity, upCapacity ? upCapacity : n)) {
     auto &s = *storage;
     std::vector<unsigned char> packed(s.codes.size());
     for (int i = 0; i < n; ++i) std::copy_n(codes[i], l, packed.data() + size_t(i) * l);
@@ -137,6 +114,12 @@ int CudaMinimum::chunk() const { return storage->chunkSize; }
 CudaSite *CudaMinimum::stage() { return storage->staging.data(); }
 CudaQuartet *CudaMinimum::jobs() { return storage->queue.data(); }
 
+void CudaMinimum::reserveUp(int slots) {
+    auto &s = *storage;
+    s.up.grow(size_t(slots) * s.profiles.sites, s.stream);
+    s.profiles.up = s.up.data();
+}
+
 void CudaMinimum::transfer(int first, int count, bool upload) {
     auto &s = *storage;
     const size_t l = s.profiles.sites;
@@ -149,10 +132,16 @@ void CudaMinimum::transfer(int first, int count, bool upload) {
 
 void CudaMinimum::prepareUp(int count) {
     auto &s = *storage;
-    s.stream.upload(s.work.data(), jobs(), count);
+    if (s.queued + count > s.pending.size()) {
+        s.stream.wait();
+        s.queued = 0;
+    }
+    auto *batch = s.pending.data() + s.queued;
+    std::copy_n(jobs(), count, batch);
+    s.queued += count;
+    s.stream.upload(s.work.data(), batch, count);
     average<<<dim3(count, (s.profiles.sites + block - 1) / block), block, 0, s.stream>>>(
         s.profiles, s.work.data());
-    s.stream.wait();
 }
 
 const CudaDistance *CudaMinimum::distances(int count) {
@@ -161,6 +150,7 @@ const CudaDistance *CudaMinimum::distances(int count) {
     distancePairs<<<dim3(count, 6), block, 0, s.stream>>>(s.profiles, s.work.data(), s.results.data());
     s.stream.download(s.host.data(), s.results.data(), count * 6);
     s.stream.wait();
+    s.queued = 0;
     return s.host.data();
 }
 }

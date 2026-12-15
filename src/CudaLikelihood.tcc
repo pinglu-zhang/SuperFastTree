@@ -45,27 +45,112 @@ AbsNeighbourJoining(std::vector<veryfasttree::CudaBranch>)::cudaBranches() {
     return result;
 }
 
-// Upload exactly the profiles used by the current host traversal, including
-// any updates made while optimizing the topology or branch lengths.
+// Keep the CPU's packed representation at the boundary only. On the
+// initial length pass an unresolved sibling may still be a distance-model
+// profile. Match posteriorProfile's gap mixing for its constant sites.
+AbsNeighbourJoining(void)::transferML(const std::vector<int> &nodes, bool upload) {
+    auto &engine = *likelihood;
+    auto *buffer = engine.stage();
+    for (int first = 0; first < int(nodes.size()); first += engine.chunk()) {
+        const int count = std::min(engine.chunk(), int(nodes.size()) - first);
+        const int *ids = nodes.data() + first;
+        if (!upload) engine.transfer(ids, count, false);
+        #pragma omp parallel for schedule(static) if(count >= 16)
+        for (int j = 0; j < count; ++j) {
+            auto &p = profiles[ids[j]];
+            double *row = buffer + j * nPos * 20;
+            int64_t packed = 0;
+            if (upload) {
+                for (int64_t i = 0; i < nPos; ++i, row += 20) {
+                    const double w = p.weights[i];
+                    const auto *v = getFreq(p, i, packed);
+                    if (v) std::copy_n(v, 20, row);
+                    else if (p.codes[i] == NOCODE) row[0] = std::numeric_limits<double>::quiet_NaN();
+                    else {
+                        const auto *f = transmat.codeFreq[int(p.codes[i])];
+                        if (w > 0 && w < 1) {
+                            for (int k = 0; k < 20; ++k)
+                                row[k] = w * f[k] + (1.0 - w) * transmat.codeFreq[NOCODE][k];
+                        } else std::copy_n(f, 20, row);
+                    }
+                }
+            } else {
+                std::fill_n(p.codes, nPos, NOCODE);
+                p.nVectors = 0;
+                for (int64_t i = 0; i < nPos; ++i) {
+                    p.weights[i] = row[i * 20] == row[i * 20];
+                    p.nVectors += p.weights[i] != 0;
+                }
+                const size_t required = p.nVectors * nCodeSize;
+                if (p.vectorsSize != required) p.setVectorSize(required, 0, true);
+                for (int64_t i = 0; i < nPos; ++i)
+                    if (p.weights[i]) std::copy_n(row + i * 20, 20, p.vectors + (packed++) * nCodeSize);
+            }
+            staleML[ids[j]] = false;
+        }
+        if (upload) engine.transfer(ids, count, true);
+    }
+}
+
 AbsNeighbourJoining(veryfasttree::CudaTree)::cudaTree() {
     auto &engine = cudaLikelihood();
-    double *buffer = engine.stage();
-    for (int64_t first = nSeqs; first < maxnode; first += engine.chunk()) {
-        const int rows = std::min<int64_t>(engine.chunk(), maxnode - first);
-        #pragma omp parallel for schedule(static)
-        for (int j = 0; j < rows; ++j) {
-            if (first + j == root) continue;
-            const auto &p = profiles[first + j];
-            double *out = buffer + j * nPos * 20;
-            int64_t packed = 0;
-            for (int64_t pos = 0; pos < nPos; ++pos, out += 20) {
-                if (p.weights[pos] == 0) out[0] = std::numeric_limits<double>::quiet_NaN();
-                else std::copy_n(p.vectors + (packed++) * nCodeSize, 20, out);
-            }
-        }
-        engine.transfer(first, rows, true);
+    if (!deviceML) {
+        std::vector<int> nodes;
+        for (int i = nSeqs; i < maxnode; ++i)
+            if (i != root) nodes.push_back(i);
+        staleML.assign(maxnode, false);
+        transferML(nodes, true);
+        deviceML = true;
     }
     return engine.tree();
+}
+
+// A CPU-only pass can follow a GPU round when the frontier is too narrow.
+AbsNeighbourJoining(void)::hostML() {
+    if (!deviceML) return;
+    std::vector<int> nodes;
+    for (int i = nSeqs; i < maxnode; ++i)
+        if (i != root && staleML[i]) nodes.push_back(i);
+    transferML(nodes, false);
+    deviceML = false;
+}
+
+// The serial postorder can see the unvisited collar and the first
+// already-visited node on each path. It never descends beyond that node.
+AbsNeighbourJoining(void)::fetchCollar(const std::vector<ibool> &traversal) {
+    std::vector<int> stack{int(root)}, missing;
+    while (!stack.empty()) {
+        const int i = stack.back();
+        stack.pop_back();
+        if (i != root && staleML[i]) missing.push_back(i);
+        if (traversal[i]) continue;
+        if (i != root) collarML.push_back(i);
+        for (int k = 0; k < child[i].nChild; ++k) {
+            const int c = child[i].child[k];
+            if (c >= nSeqs) stack.push_back(c);
+        }
+    }
+    transferML(missing, false);
+}
+
+AbsNeighbourJoining(void)::publishCollar() {
+    if (collarML.empty()) return;
+    transferML(collarML, true);
+    collarML.clear();
+}
+
+AbsNeighbourJoining(veryfasttree::CudaQuartets &)::cudaQuartets(int capacity, int upCapacity) {
+    const auto tree = cudaTree();
+    if (!waveSearch) {
+        // Cover both the partition planner's frontier and support's 64 MiB queue.
+        const int64_t bytes = nPos * ((nCodeSize + 1) * sizeof(numeric_t) + sizeof(char));
+        const int supportWidth = std::min<int64_t>(1024, (64 << 20) / bytes);
+        const int width = std::max(capacity, std::max(supportWidth, 259 + options.particioningTendencyWindow));
+        const std::vector<double> cat(rates.rates.begin(), rates.rates.end());
+        waveSearch.reset(new CudaQuartets(tree, cat.size(), cat.data(), rates.ratecat.data(),
+                                         options.mlAccuracy, width, upCapacity));
+    } else waveSearch->reserveUp(upCapacity);
+    return *waveSearch;
 }
 
 AbsNeighbourJoining(bool)::cudaSweep(const std::vector<numeric_t, typename op_t::Allocator> &categories,
@@ -74,6 +159,7 @@ AbsNeighbourJoining(bool)::cudaSweep(const std::vector<numeric_t, typename op_t:
         options.nCodes != 20 || options.fastexp || options.verbose > 1 || nSeqs < 2) return false;
     const std::vector<double> values(categories.begin(), categories.end());
     site_loglk.resize(values.size() * nPos);
+    deviceML = false; // The sweep reuses the downward storage for uniform-rate trees.
     cudaLikelihood().sweep(cudaBranches(), values.data(), values.size(), site_loglk.data());
     return true;
 }
@@ -86,34 +172,9 @@ AbsNeighbourJoining(bool)::cudaRecomputeML() {
     const std::vector<double> values(rates.rates.begin(), rates.rates.end());
     if (!engine.recompute(cudaBranches(), values.data(), values.size(), rates.ratecat.data()))
         return false;
-    cudaDownloadProfiles();
+    staleML.assign(maxnode, true);
+    deviceML = true;
+    if (waveSearch) waveSearch->setRates(values.size(), values.data(), rates.ratecat.data());
     return true;
-}
-
-AbsNeighbourJoining(void)::cudaDownloadProfiles() {
-    auto &engine = cudaLikelihood();
-    const double *buffer = engine.stage();
-    for (int64_t first = nSeqs; first < maxnode; first += engine.chunk()) {
-        const int rows = std::min<int64_t>(engine.chunk(), maxnode - first);
-        engine.transfer(first, rows, false);
-        #pragma omp parallel for schedule(static)
-        for (int j = 0; j < rows; ++j) {
-            if (first + j == root) continue;
-            auto &p = profiles[first + j];
-            const double *src = buffer + j * nPos * 20;
-            std::fill_n(p.codes, nPos, NOCODE);
-            p.nVectors = 0;
-            for (int64_t pos = 0; pos < nPos; ++pos) {
-                const bool present = src[pos * 20] == src[pos * 20];
-                p.weights[pos] = present;
-                p.nVectors += present;
-            }
-            const size_t required = p.nVectors * nCodeSize;
-            if (p.vectorsSize != required) p.setVectorSize(required, 0, true);
-            int64_t packed = 0;
-            for (int64_t pos = 0; pos < nPos; ++pos)
-                if (p.weights[pos]) std::copy_n(src + pos * 20, 20, p.vectors + (packed++) * nCodeSize);
-        }
-    }
 }
 #endif

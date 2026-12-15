@@ -1,0 +1,2 @@
+timestamp	index	name	memory.total [MiB]	memory.used [MiB]	memory.free [MiB]	pid	peak_time	peak_mib	samples	nr_periods	nr_throttled
+2026/12/15 19:05:54.147	0	NVIDIA RPBZZZ6	97887 MiB	0 MiB	97250 MiB	1788461	2026/12/15 19:12:03.723	21544	3851	3979	3979

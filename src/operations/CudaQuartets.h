@@ -24,9 +24,13 @@ public:
     CudaQuartets(CudaTree tree, int rates, const double *rate, const int64_t *ratecat,
                  int accuracy, int capacity, int upCapacity);
     ~CudaQuartets();
+    void reserveUp(int slots);
+    void setRates(int n, const double *rates, const int64_t *ratecat);
     CudaQuartet *jobs();
-    // Write the posterior of node[2], node[3] into node[0].
+    // Enqueue the posterior of node[2], node[3] into node[0]. Subsequent
+    // operations here are ordered. Wait before using the tree elsewhere.
     void prepareUp(int count);
+    void wait();
     // Two iterations on node[0..2]. Rebuild node[3] from the two children
     // if node[3] is an internal tree node, or leave it unchanged if negative.
     void optimizeLengths(int count);

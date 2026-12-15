@@ -14,7 +14,7 @@
 using namespace veryfasttree;
 
 namespace {
-constexpr int batch = 24, sites = 384, cats = 20, boots = 351;
+constexpr int batch = 24, sites = 385, cats = 20, boots = 351;
 using Site = std::array<double, 20>;
 using Profile = std::vector<Site>;
 using Table = std::array<Site, cats>;
@@ -59,12 +59,15 @@ Profile posterior(const Profile &a, const Profile &b, double la, double lb) {
     return result;
 }
 
-double pairLog(const Profile &a, const Profile &b, double length, double *row = nullptr) {
+double pairLog(const Profile &a, const Profile &b, double length, double *row = nullptr,
+               bool prepared = false) {
     auto e = multipliers(length);
     double product = 1.0, loglk = 0.0;
     for (int p = 0; p < sites; ++p) {
         if (std::isnan(a[p][0]) && std::isnan(b[p][0])) continue;
-        const double term = dot20(e[category[p]].data(), read(a[p]), read(b[p]));
+        const double *rate = e[category[p]].data();
+        const double term = prepared ? dot20(read(a[p]), read(b[p]), rate)
+                                     : dot20(rate, read(a[p]), read(b[p]));
         if (row) row[p] *= term;
         product *= term;
         while (product < Constants::LkUnderflow) {
@@ -82,7 +85,7 @@ double pairLog(const Profile &a, const Profile &b, double length, double *row = 
 double optimize(const Profile &a, const Profile &b, double &length) {
     double value, second;
     branch_search::Bracket bracket(xmin, std::max(length, xmin), 6.0);
-    auto evaluate = [&a](double x, const Profile &other) { return -pairLog(a, other, x); };
+    auto evaluate = [&a](double x, const Profile &other) { return -pairLog(a, other, x, nullptr, true); };
     length = branch_search::minimize(xmin, bracket, 6.0, evaluate, b, Constants::MLFTolBranchLengthDouble,
                                       Constants::MLMinBranchLengthToleranceDouble, value, second);
     return -value;
@@ -94,7 +97,7 @@ double quartet(const Profile &a, const Profile &b, const Profile &c, const Profi
     auto ab = posterior(a, b, l[0], l[1]), cd = posterior(c, d, l[2], l[3]);
     const double center = optimize(ab, cd, l[4]);
     if (star) {
-        *star = pairLog(ab, cd, xmin) < center - Constants::closeLogLkLimit;
+        *star = pairLog(ab, cd, xmin, nullptr, true) < center - Constants::closeLogLkLimit;
         if (*star) return center + (pairLog(a, b, l[0] + l[1]) + pairLog(c, d, l[2] + l[3]));
     }
     optimize(a, posterior(b, cd, l[1], l[4]), l[0]);
@@ -112,7 +115,8 @@ double quartet(const Profile &a, const Profile &b, const Profile &c, const Profi
 }
 
 void verify(int index, const Profile *p, const Lengths &l, const CudaQuartet &split,
-            const CudaQuartet &nni, const CudaQuartet &lengths, int votes, const double *counts) {
+            const CudaQuartet &nni, const CudaQuartet &lengths, int votes, const double *counts,
+            int accuracy) {
     const Profile &a = p[0], &b = p[1], &c = p[2];
     const Profile d = posterior(c, p[3], l[2], l[3]);
     Lengths la = l, lb = {l[0], l[2], l[1], l[3], l[4]}, lc = {l[0], l[3], l[2], l[1], l[4]};
@@ -124,8 +128,11 @@ void verify(int index, const Profile *p, const Lengths &l, const CudaQuartet &sp
     x += pairLog(posterior(a, b, l[0], l[1]), posterior(c, d, l[2], l[3]), l[4], row[0]);
     double y = quartet(a, c, b, d, ac, row[1]);
     double z = quartet(a, d, c, b, ad, row[2]);
-    if (y > z) y = quartet(a, c, b, d, ac, row[1]);
-    else z = quartet(a, d, c, b, ad, row[2]);
+    const double limit = Constants::closeLogLkLimit;
+    if (accuracy > 1 || std::max(y, z) > x - limit) {
+        if (y > z) y = quartet(a, c, b, d, ac, row[1]);
+        else z = quartet(a, d, c, b, ad, row[2]);
+    }
     check("AB", index, x, split.loglk[0]);
     check("AC", index, y, split.loglk[1]);
     check("AD", index, z, split.loglk[2]);
@@ -150,15 +157,21 @@ void verify(int index, const Profile *p, const Lengths &l, const CudaQuartet &sp
         }
     }
     for (int i = 0; i < 3; ++i) check("branch length", index, la[i], lengths.length[i]);
-    bool star = false;
-    for (int iter = 0; iter < 2; ++iter) {
+    bool star = false, tryAC = true, tryAD = true;
+    for (int iter = 0; iter < std::max(2, accuracy); ++iter) {
         x = quartet(a, b, c, d, ab, nullptr, &star);
         if (star) {
             y = z = -1e20;
             break;
         }
-        y = quartet(a, c, b, d, lb, nullptr);
-        z = quartet(a, d, c, b, lc, nullptr);
+        if (tryAC) y = quartet(a, c, b, d, lb, nullptr);
+        if (tryAD) z = quartet(a, d, c, b, lc, nullptr);
+        if (accuracy < 2) {
+            if (y < x - limit || (lb[4] <= 2 * xmin && y < x)) tryAC = false;
+            if (z < x - limit || (lc[4] <= 2 * xmin && z < x)) tryAD = false;
+            if ((!tryAC && !tryAD) || (y > x + limit && y > z + limit)
+                || (z > x + limit && z > y + limit)) break;
+        }
     }
     const int choice = y > x && y > z ? 1 : z > x && z > y ? 2 : 0;
     check("NNI AB", index, x, nni.loglk[0]);
@@ -189,6 +202,12 @@ int main() {
             model.inverse[j][i] = j == 0 ? 1 : (unit() - 0.5) * 0.12;
         }
     }
+    // Give the two halves of the alphabet opposite signed components.
+    // The first quartet below then strongly favors a nonzero central edge.
+    for (int i = 0; i < 20; ++i) {
+        model.freq[i][1] = i < 10 ? 0.15 : -0.15;
+        model.inverse[1][i] = i < 10 ? 0.6 : -0.6;
+    }
     for (int i = 0; i < cats; ++i) rate[i] = 0.01 + i / 4.;
     for (auto &c : category) c = rng() % cats;
     std::vector<double> counts(sites * boots);
@@ -198,7 +217,8 @@ int main() {
     std::vector<unsigned char> codes(4 * batch * sites);
     std::vector<Profile> profiles(4 * batch, Profile(sites));
     for (size_t i = 0; i < codes.size(); ++i) {
-        const int c = codes[i] = rng() % 6 ? rng() % 20 : 20;
+        const int c = codes[i] = i < 4 * sites ? (i < 2 * sites ? 0 : 10)
+                                                : (rng() % 6 ? rng() % 20 : 20);
         auto &p = profiles[i / sites][i % sites];
         if (c == 20) p[0] = NAN;
         else std::copy_n(model.freq[c], 20, p.begin());
@@ -210,32 +230,42 @@ int main() {
     stream.upload(gpuModel.data(), &model, 1);
     stream.wait();
     CudaTree tree{4 * batch, sites, gpuCodes.data(), nullptr, gpuModel.data()};
-    CudaQuartets engine(tree, cats, rate, category, 2, batch, batch);
     CudaSupport support(counts.data(), sites, boots, batch);
-    auto jobs = engine.jobs();
     std::vector<Lengths> lengths(batch);
     for (int i = 0; i < batch; ++i) {
-        jobs[i] = {};
-        for (int j = 0; j < 4; ++j) jobs[i].node[j] = 4 * i + j;
         for (double &x : lengths[i]) x = unit();
         if (i % 11 == 0) lengths[i][2] = 0;
         if (i % 13 == 0) lengths[i][4] = 1.e-9;
-        std::copy_n(lengths[i].data(), 5, jobs[i].length);
-        jobs[i].node[0] = -1 - i;
     }
-    engine.prepareUp(batch);
-    for (int i = 0; i < batch; ++i) {
-        jobs[i].node[0] = 4 * i;
-        jobs[i].node[3] = -1 - i;
+    for (int accuracy : {1, 2}) {
+        int64_t single[sites] = {};
+        CudaQuartets engine(tree, 1, rate, single, accuracy, batch, batch);
+        engine.setRates(cats, rate, category);
+        auto jobs = engine.jobs();
+        for (int i = 0; i < batch; ++i) {
+            jobs[i] = {};
+            for (int j = 0; j < 4; ++j) jobs[i].node[j] = 4 * i + j;
+            std::copy_n(lengths[i].data(), 5, jobs[i].length);
+            jobs[i].node[0] = -1 - i;
+        }
+        engine.prepareUp(batch);
+        // Growing the active ancestor pool must retain already queued rows.
+        engine.reserveUp(2 * batch);
+        for (int i = 0; i < batch; ++i) {
+            jobs[i].node[0] = 4 * i;
+            jobs[i].node[3] = -1 - i;
+        }
+        const int *votes = engine.testSplits(batch, support);
+        const std::vector<CudaQuartet> splits(jobs, jobs + batch);
+        engine.optimizeNNI(batch);
+        const std::vector<CudaQuartet> nni(jobs, jobs + batch);
+        check("star shortcut fixture", 0, 1, nni.front().star);
+        std::copy(splits.begin(), splits.end(), jobs);
+        engine.optimizeLengths(batch);
+        for (int i = 0; i < batch; ++i) {
+            verify(i, &profiles[4 * i], lengths[i], splits[i], nni[i], jobs[i], votes[i], counts.data(), accuracy);
+        }
+        std::cout << batch << " quartets matched CPU lengths, NNIs, split likelihoods and SH votes"
+                  << " at accuracy " << accuracy << "\n";
     }
-    const int *votes = engine.testSplits(batch, support);
-    const std::vector<CudaQuartet> splits(jobs, jobs + batch);
-    engine.optimizeNNI(batch);
-    const std::vector<CudaQuartet> nni(jobs, jobs + batch);
-    std::copy(splits.begin(), splits.end(), jobs);
-    engine.optimizeLengths(batch);
-    for (int i = 0; i < batch; ++i) {
-        verify(i, &profiles[4 * i], lengths[i], splits[i], nni[i], jobs[i], votes[i], counts.data());
-    }
-    std::cout << batch << " quartets matched CPU lengths, NNIs, split likelihoods and SH votes\n";
 }

@@ -2,6 +2,7 @@
 #include "CudaMemory.cuh"
 #include "CudaQuartet.cuh"
 #include "DeterministicMath.h"
+#include <algorithm>
 
 namespace veryfasttree {
 namespace {
@@ -90,39 +91,88 @@ const int *CudaSupport::evaluateDevice(int size) {
 
 struct CudaQuartets::Storage {
     CudaStream stream;
-    PinnedBuffer<CudaQuartet> host;
+    cudaEvent_t finished;
+    PinnedBuffer<CudaQuartet> host, pending;
+    size_t queued = 0;
     DeviceBuffer<CudaQuartet> jobs;
+    DeviceBuffer<quartet::Trials> states;
     DeviceBuffer<double> rates, workspace;
     DeviceBuffer<int64_t> categories;
     quartet::Block block;
     size_t shared;
 
-    Storage(CudaTree tree, int n, const double *rate, const int64_t *ratecat,
-            int accuracy, int capacity, int upCapacity)
-            : host(capacity), jobs(capacity), rates(n),
-              workspace((size_t) (upCapacity + 3 * capacity) * tree.sites * 20),
-              categories(tree.sites),
-              block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data()},
-              shared((40 * n + tree.sites + 1) * sizeof(double)) {
-        stream.upload(rates.data(), rate, n);
-        stream.upload(categories.data(), ratecat, tree.sites);
-        stream.wait();
+    static size_t elements(int slots, size_t capacity, int sites) {
+        return (slots + 3 * quartet::temporaries * capacity) * sites * 20;
     }
+
+    Storage(CudaTree tree, int n, int accuracy, int capacity, int upCapacity)
+            : host(capacity), pending(8 * capacity), jobs(capacity), states(capacity), rates(n),
+              workspace(elements(upCapacity, capacity, tree.sites)),
+              categories(tree.sites),
+              block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(), false} {
+        cudaCheck(cudaEventCreateWithFlags(&finished, cudaEventBlockingSync | cudaEventDisableTiming));
+    }
+    ~Storage() { cudaEventDestroy(finished); }
 
     void submit(int count) {
         stream.upload(jobs.data(), host.data(), count);
     }
+    void wait() {
+        stream.wait();
+        queued = 0;
+    }
     void receive(int count) {
         stream.download(host.data(), jobs.data(), count);
-        stream.wait();
+        // A wave includes many Brent evaluations. Sleep through them on
+        // shared hosts instead of charging a spinning thread to the CPU quota.
+        cudaCheck(cudaEventRecord(finished, stream));
+        cudaCheck(cudaEventSynchronize(finished));
+        queued = 0;
     }
 };
 
 CudaQuartets::CudaQuartets(CudaTree tree, int rates, const double *rate, const int64_t *ratecat,
                            int accuracy, int capacity, int upCapacity)
-        : buffers(new Storage(tree, rates, rate, ratecat, accuracy, capacity, upCapacity)) {}
+        : buffers(new Storage(tree, rates, accuracy, capacity, upCapacity)) {
+    setRates(rates, rate, ratecat);
+}
 
 CudaQuartets::~CudaQuartets() = default;
+
+void CudaQuartets::reserveUp(int slots) {
+    Storage &s = *buffers;
+    if (slots <= s.block.upCapacity) return;
+    s.workspace.grow(Storage::elements(slots, s.host.size(), s.block.tree.sites), s.stream);
+    s.block.workspace = s.workspace.data();
+    s.block.upCapacity = slots;
+}
+
+void CudaQuartets::setRates(int n, const double *rate, const int64_t *ratecat) {
+    Storage &s = *buffers;
+    const int sites = s.block.tree.sites;
+    s.rates.grow(n, s.stream);
+    s.block.rates = s.rates.data();
+    s.block.categories = n;
+    s.stream.upload(s.rates.data(), rate, n);
+    s.stream.upload(s.categories.data(), ratecat, sites);
+
+    // Posterior construction uses two rate tables. Brent needs one table,
+    // one scalar per site and, when space permits, the reusable products.
+    int device, limit;
+    cudaCheck(cudaGetDevice(&device));
+    cudaCheck(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+    const int cached = (20 * n + 21 * sites + 1) * sizeof(double);
+    s.block.sharedProducts = cached <= limit;
+    s.shared = std::max(40 * n, 20 * n + sites + 1) * sizeof(double);
+    if (s.block.sharedProducts && cached > 48 * 1024) {
+        cudaCheck(cudaFuncSetAttribute(quartet::optimizeLengths, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
+        cudaCheck(cudaFuncSetAttribute(quartet::centerNNI, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
+        cudaCheck(cudaFuncSetAttribute(quartet::optimizeNNI, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
+        cudaCheck(cudaFuncSetAttribute(quartet::testSplits, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
+    }
+    if (s.block.sharedProducts) s.shared = std::max(s.shared, size_t(cached));
+    s.wait();
+}
 
 CudaQuartet *CudaQuartets::jobs() {
     return buffers->host.data();
@@ -130,9 +180,19 @@ CudaQuartet *CudaQuartets::jobs() {
 
 void CudaQuartets::prepareUp(int count) {
     Storage &s = *buffers;
-    s.submit(count);
-    quartet::prepareUp<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data());
-    s.stream.wait();
+    // The caller immediately reuses jobs(). Give each pending H2D copy
+    // stable storage while the stream processes dependent ancestor levels.
+    if (s.queued + count > s.pending.size()) s.wait();
+    auto *batch = s.pending.data() + s.queued;
+    std::copy_n(s.host.data(), count, batch);
+    s.queued += count;
+    s.stream.upload(s.jobs.data(), batch, count);
+    const dim3 grid(count, (s.block.tree.sites + 127) / 128);
+    quartet::prepareUp<<<grid, 128, 40 * s.block.categories * sizeof(double), s.stream>>>(s.block, s.jobs.data());
+}
+
+void CudaQuartets::wait() {
+    buffers->wait();
 }
 
 void CudaQuartets::optimizeLengths(int count) {
@@ -145,7 +205,13 @@ void CudaQuartets::optimizeLengths(int count) {
 void CudaQuartets::optimizeNNI(int count) {
     Storage &s = *buffers;
     s.submit(count);
-    quartet::optimizeNNI<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data());
+    const int rounds = std::max(2, s.block.accuracy);
+    for (int i = 0; i < rounds; ++i) {
+        quartet::centerNNI<<<3 * count, 128, s.shared, s.stream>>>(s.block, s.jobs.data(), s.states.data(), i == 0);
+        quartet::optimizeNNI<<<3 * count, 128, s.shared, s.stream>>>(s.block, s.jobs.data(), s.states.data(), i == 0);
+        quartet::selectNNI<<<(count + 127) / 128, 128, 0, s.stream>>>(
+                s.jobs.data(), s.states.data(), count, i == 0, i + 1 == rounds, s.block.accuracy < 2);
+    }
     s.receive(count);
 }
 

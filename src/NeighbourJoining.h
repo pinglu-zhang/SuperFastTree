@@ -8,8 +8,8 @@
 #include "Alignment.h"
 #include <atomic>
 #include <chrono>
-#if USE_CUDA
 #include "operations/CudaJoining.h"
+#if USE_CUDA
 #include "operations/CudaMinimum.h"
 #include "operations/CudaLikelihood.h"
 #endif
@@ -195,13 +195,9 @@ namespace veryfasttree {
 
         // One quartet needs two pair posteriors and at most one triplet at a time.
         // pairLogLk and posteriorProfile share rate tables only within a worker.
-        struct PairSite {
-            numeric_t *a, *b;
-            int64_t rateOffset;
-        };
-
         struct MLScratch {
-            std::vector<PairSite> pair;
+            std::vector<int64_t> rateOffsets;
+            std::vector<numeric_t, typename op_t::Allocator> products;
             // Exact branch lengths recur across neighboring quartet searches.
             // A direct-mapped table bounds the storage and avoids per-row allocations.
             enum { slots = 128 };
@@ -298,6 +294,7 @@ namespace veryfasttree {
         struct HitWorkspace {
             std::vector<Besthit> combined, unique;
             std::vector<LeafSite> sites;
+            std::vector<int> index;
         };
 
         struct TopHits {
@@ -357,12 +354,23 @@ namespace veryfasttree {
         std::vector<CudaBranch> cudaBranches();
         bool cudaSweep(const std::vector<numeric_t, typename op_t::Allocator> &categories,
                        std::vector<double> &site_loglk);
-        void cudaDownloadProfiles();
+        std::unique_ptr<CudaQuartets> waveSearch;
+        bool deviceML = false;
+        std::vector<ibool> staleML;
+        std::vector<int> collarML;
+        CudaQuartets &cudaQuartets(int capacity, int upCapacity);
+        void transferML(const std::vector<int> &nodes, bool upload);
+        void hostML();
+        void fetchCollar(const std::vector<ibool> &traversal);
+        void publishCollar();
         bool cudaRecomputeML();
         bool cudaWaves(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal, bool ml,
                        std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta);
         void finishCudaHit(Besthit &hit, const CudaDistance &distance, int64_t active);
-        void batchCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly);
+        void finishCudaOut(int node, const CudaDistance &distance, int64_t active);
+        bool batchCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly);
+        bool queueCandidates(const std::vector<Besthit> &hits, int64_t active, bool changedOnly);
+        void finishCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly);
         void refreshDistances(int64_t node, int64_t active, std::vector<Besthit> &all);
 #endif
         Operations<Precision> operations;
@@ -779,6 +787,7 @@ namespace veryfasttree {
            a "refresh", but we also set the visible set for newnode and do any
            "reset" updates too. And, we update many outdistances.
          */
+        void prepareJoinedHits(int64_t newnode, int64_t nActive, TopHits &tophits);
         void topHitJoin(int64_t newnode, int64_t nActive, TopHits &tophits);
 
         /* Sort the input besthits by criterion
@@ -824,11 +833,11 @@ namespace veryfasttree {
         /* Make a shorter list with only unique entries.
            Replaces any "dead" hits to nodes that have parents with their active ancestors
            and ignores any that become dead.
-           Updates all criteria.
-           Combined gets sorted by i & j
-           The returned list is allocated to nCombined even though only *nUniqueOut entries are filled
+           scoreBestHits updates the criteria after deduplication.
+           work.index is a worker-private map from active partner to unique entry.
         */
-        void uniqueBestHits(int64_t nActive, std::vector<Besthit> &combined, std::vector<Besthit> &out);
+        void uniqueBestHits(int64_t nActive, HitWorkspace &work);
+        void scoreBestHits(int64_t nActive, std::vector<Besthit> &out, const CudaDistance *row = nullptr);
 
         /* The three internal branch lengths or log likelihoods*/
         enum NNI chooseNNI(Profile *profiles[4], double criteria[3]);
@@ -918,8 +927,11 @@ namespace veryfasttree {
                                 std::unique_ptr<Profile> upProfiles[], std::vector<ibool> &traversal,
                                 const std::function<void()> &showlog);
 
+        bool insideSPR(int64_t move, int64_t cut);
         void balancedSPR(int64_t iRound, int64_t nRounds, const std::vector<int64_t> &order,
-                         std::unique_ptr<Profile> upProfiles[]);
+                         std::unique_ptr<Profile> upProfiles[], int64_t cut, std::vector<ibool> &finished);
+        void serialSPR(int64_t iRound, int64_t nRounds, const std::vector<int64_t> &order,
+                       std::unique_ptr<Profile> upProfiles[], int64_t cut, std::vector<ibool> &finished);
 
         inline void traverseRecomputeProfiles(int64_t node, DistanceMatrix<Precision, op_t::ALIGNMENT> &dmat);
 

@@ -1,6 +1,6 @@
 #include "CudaJoining.h"
 #include "CudaMemory.cuh"
-#include "CudaReductions.h"
+#include "CudaJoinProfile.cuh"
 #include <algorithm>
 
 namespace veryfasttree {
@@ -70,26 +70,62 @@ __global__ void leafPairs(Profiles p, int seed, const int *rows, const int *cols
     result[size_t(blockIdx.y) * n + k] = {sum, double(count)};
 }
 
-// A thread evaluates one site. Only the final fold is serial within a pair.
-__global__ void profilePairs(Profiles p, const int *rows, const int *cols, CudaDistance *result) {
+struct PairTable {
+    double distance[20][20], eigen[20];
+
+    __device__ void load(const CudaDistanceMatrix *m) {
+        for (int j = threadIdx.x; j < 400; j += blockDim.x)
+            distance[j / 20][j % 20] = m->distance[j / 20][j % 20];
+        if (threadIdx.x < 20) eigen[threadIdx.x] = m->eigen[threadIdx.x];
+    }
+};
+
+__device__ __forceinline__ CudaDistance term(const Profiles &p, const PairTable &table, int a, int b, int i) {
+    double wa, wb;
+    int ca, cb;
+    const double *fa = p.get(a, i, wa, ca);
+    const double *fb = p.get(b, i, wb, cb);
+    if (wa <= 0 || wb <= 0) return {0, 0};
+    const double w = wa * wb;
+    double d;
+    if (ca != gap && cb != gap) d = table.distance[ca][cb];
+    else if (a == -1 && cb != gap) d = p.codeDist[i * 20 + cb];
+    else d = dot20(fa, fb, table.eigen);
+    return {w * d, w};
+}
+
+// A refresh has enough independent pairs for one ordered fold per lane.
+// Each block is exactly one warp, sharing one read-only model.
+__global__ void profilePairs(Profiles p, const int *rows, const int *cols, int nc,
+                             size_t count, CudaDistance *result) {
+    __shared__ PairTable table;
+    table.load(p.model);
+    __syncwarp();
+    const size_t k = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (k >= count) return;
+    const int a = rows[k / nc], b = cols[k % nc];
+    CudaDistance sum = {};
+    if (a != -2 && b != -2) {
+        for (int i = 0; i < p.sites; ++i) {
+            const auto t = term(p, table, a, b, i);
+            sum.top += t.top;
+            sum.weight += t.weight;
+        }
+    }
+    result[k] = sum;
+}
+
+// For a short row, parallelize within each pair to hide site load latency.
+__global__ void shortPairs(Profiles p, const int *rows, const int *cols, CudaDistance *result) {
+    __shared__ PairTable table;
+    table.load(p.model);
+    __syncthreads();
     __shared__ CudaDistance terms[block];
     int a = rows[blockIdx.y], b = cols[blockIdx.x];
     double sum = 0, count = 0;
     for (int first = 0; first < p.sites; first += block) {
         int i = first + threadIdx.x;
-        double wa, wb, w = 0, value = 0;
-        int ca, cb;
-        if (i < p.sites && a != -2 && b != -2) {
-            const double *fa = p.get(a, i, wa, ca);
-            const double *fb = p.get(b, i, wb, cb);
-            if (wa > 0 && wb > 0) {
-                w = wa * wb;
-                if (ca != gap && cb != gap) value = p.model->distance[ca][cb];
-                else if (a == -1 && cb != gap) value = p.codeDist[i * 20 + cb];
-                else value = dot20(fa, fb, p.model->eigen);
-            }
-        }
-        terms[threadIdx.x] = {w * value, w};
+        terms[threadIdx.x] = i < p.sites && a != -2 && b != -2 ? term(p, table, a, b, i) : CudaDistance{};
         __syncthreads();
         if (!threadIdx.x) {
             for (int j = 0; j < min(block, p.sites - first); ++j) {
@@ -100,6 +136,16 @@ __global__ void profilePairs(Profiles p, const int *rows, const int *cols, CudaD
         __syncthreads();
     }
     if (!threadIdx.x) result[size_t(blockIdx.y) * gridDim.x + blockIdx.x] = {sum, count};
+}
+
+__global__ void joinProfile(Profiles p, int a, int b, int slot, double lambda) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= p.sites) return;
+    double wa, wb;
+    int ca, cb;
+    const double *fa = p.get(a, i, wa, ca);
+    const double *fb = p.get(b, i, wb, cb);
+    weightedJoin(p.at(slot, i), *p.model, ca, wa, fa, cb, wb, fb, lambda);
 }
 
 // Preserve the host node order when rebuilding, and the exact sequence of
@@ -162,24 +208,20 @@ struct CudaJoining::Storage {
     DeviceBuffer<double> distances;
     DeviceBuffer<int> indices, active;
     DeviceBuffer<CudaDistance> results;
-    PinnedBuffer<CudaSite> staging;
     PinnedBuffer<int> ids;
     PinnedBuffer<CudaDistance> host;
     Profiles profiles;
     std::vector<int> slots, free;
-    cudaEvent_t copied;
 
     Storage(int n, int l, int m, int stride) :
         leaves(size_t(stride) * l), model(1), pool(size_t(n / 2 + 1) * l), out(l), distances(20 * l),
-        indices(2 * n + m), active(n), results(std::max<size_t>(n, size_t(m) * 2 * m)),
-        staging(l), ids(indices.size()), host(results.size()),
+        indices(2 * n + m), active(n), results(std::max<size_t>(2 * n, size_t(m) * 2 * m)),
+        ids(indices.size()), host(results.size()),
         profiles{n, l, stride, leaves.data(), model.data(), pool.data(), out.data(), distances.data()},
         slots(2 * n, -2) {
-        cudaCheck(cudaEventCreateWithFlags(&copied, cudaEventDisableTiming));
         for (int i = 0; i < n; ++i) slots[i] = i;
         for (int i = 0; i <= n / 2; ++i) free.push_back(n + i);
     }
-    ~Storage() { cudaEventDestroy(copied); }
 
     void update(int a, int b, int slot, int n, bool reset) {
         if (reset) {
@@ -212,15 +254,11 @@ CudaJoining::CudaJoining(int n, int l, int m, const CudaDistanceMatrix &matrix,
     s.update(0, 0, 0, n, true);
     rows.reserve(m);
     cols.reserve(n);
+    colIndex.resize(2 * n, -1);
 }
 CudaJoining::~CudaJoining() = default;
 
-CudaSite *CudaJoining::staging() {
-    cudaCheck(cudaEventSynchronize(storage->copied));
-    return storage->staging.data();
-}
-
-void CudaJoining::join(int node, int a, int b, int active, bool reset) {
+void CudaJoining::join(int node, int a, int b, double lambda, int active, bool reset) {
     auto &s = *storage;
     const int sa = s.slots[a], sb = s.slots[b], slot = s.free.back();
     s.free.pop_back();
@@ -228,9 +266,7 @@ void CudaJoining::join(int node, int a, int b, int active, bool reset) {
     s.slots[a] = s.slots[b] = -2;
     if (sa >= s.profiles.leaves) s.free.push_back(sa);
     if (sb >= s.profiles.leaves) s.free.push_back(sb);
-    s.stream.upload(s.pool.data() + size_t(slot - s.profiles.leaves) * s.profiles.sites,
-                    s.staging.data(), s.staging.size());
-    cudaCheck(cudaEventRecord(s.copied, s.stream));
+    joinProfile<<<(s.profiles.sites + 31) / 32, 32, 0, s.stream>>>(s.profiles, sa, sb, slot, lambda);
     s.update(sa, sb, slot, active, reset);
 }
 
@@ -241,7 +277,7 @@ const CudaDistance *CudaJoining::seed(int node) {
     return s.fetch(n);
 }
 
-const CudaDistance *CudaJoining::pairs(const int *left, int nr, const int *right, int nc, bool leaf) {
+void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool leaf) {
     auto &s = *storage;
     int *ids = s.ids.data();
     for (int i = 0; i < nr; ++i) ids[i] = left[i] < 0 ? -1 : s.slots[left[i]];
@@ -251,9 +287,26 @@ const CudaDistance *CudaJoining::pairs(const int *left, int nr, const int *right
     if (leaf) {
         leafPairs<<<dim3((nc + block - 1) / block, nr), block, 0, s.stream>>>(
             s.profiles, 0, row, col, nc, s.results.data());
+    } else if (size_t(nr) * nc >= 512) {
+        const size_t count = size_t(nr) * nc;
+        profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, col, nc, count, s.results.data());
     } else {
-        profilePairs<<<dim3(nc, nr), block, 0, s.stream>>>(s.profiles, row, col, s.results.data());
+        shortPairs<<<dim3(nc, nr), block, 0, s.stream>>>(s.profiles, row, col, s.results.data());
     }
-    return s.fetch(size_t(nr) * nc);
+    s.stream.download(s.host.data(), s.results.data(), size_t(nr) * nc);
+}
+
+const CudaDistance *CudaJoining::collect() {
+    auto &s = *storage;
+    const auto status = cudaStreamQuery(s.stream);
+    if (status == cudaErrorNotReady) s.stream.wait();
+    else cudaCheck(status);
+    return s.host.data();
+}
+
+const CudaDistance *CudaJoining::pairs(const int *left, int nr, const int *right, int nc, bool leaf) {
+    submit(left, nr, right, nc, leaf);
+    storage->stream.wait();
+    return storage->host.data();
 }
 }

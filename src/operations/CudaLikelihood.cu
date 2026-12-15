@@ -66,12 +66,58 @@ __global__ void fold(const double *rows, int leaves, int sites, int count, bool 
     result[size_t(blockIdx.y) * sites + pos] = loglk + deterministic_log(product);
 }
 
+// A round can leave slightly stale posteriors after NNI swaps. Read the
+// stored children just like treeLogLk, without rebuilding the whole tree.
+__global__ void branchLogLk(CudaTree tree, const CudaBranch *branches, const double *rates, int cats,
+                            const int64_t *ratecat, double minimum, double *scores) {
+    extern __shared__ double exp[];
+    const auto b = branches[blockIdx.x];
+    for (int i = threadIdx.x; i < 20 * cats; i += blockDim.x) {
+        exp[i] = deterministic_exp(fmax(b.lenPair * rates[i / 20], minimum) * tree.model->eigen[i % 20]);
+    }
+    __syncthreads();
+    double *terms = exp + 20 * cats;
+    for (int p = threadIdx.x; p < tree.sites; p += blockDim.x) {
+        const double *a = tree.get(b.a, p), *c = tree.get(b.b, p);
+        const double *gap = tree.model->freq[20];
+        terms[p] = !a && !c ? 1.0 : dot20(exp + 20 * ratecat[p], a ? a : gap, c ? c : gap);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        double lk = 1.0, loglk = 0.0;
+        for (int p = 0; p < tree.sites; ++p) {
+            lk *= terms[p];
+            while (lk < Constants::LkUnderflow) {
+                lk *= Constants::LkUnderflowInv;
+                loglk -= Constants::LogLkUnderflow;
+            }
+            while (lk > Constants::LkUnderflowInv) {
+                lk *= Constants::LkUnderflow;
+                loglk += Constants::LogLkUnderflow;
+            }
+        }
+        scores[blockIdx.x] = loglk + deterministic_log(lk);
+    }
+}
+
+template<bool Upload>
+__global__ void copyProfiles(CudaTree tree, const int *nodes, double *buffer) {
+    const size_t stride = size_t(tree.sites) * 20;
+    const size_t i = blockIdx.y * blockDim.x + threadIdx.x;
+    if (i >= stride) return;
+    double &profile = tree.vectors[(nodes[blockIdx.x] - tree.leaves) * stride + i];
+    double &staged = buffer[blockIdx.x * stride + i];
+    if (Upload) profile = staged;
+    else staged = profile;
+}
+
 int rateBatch(int n, int l, int cats) {
     size_t available, total;
     cudaCheck(cudaMemGetInfo(&available, &total));
     // Reserve room for active quartet and support work alongside the sweep.
     const size_t bytes = size_t(n) * l * 21 * sizeof(double);
-    return int(std::min<size_t>(cats, std::max<size_t>(1, available / (2 * bytes))));
+    const size_t budget = std::min<size_t>(available / 2, 22ULL << 30);
+    return int(std::min<size_t>(cats, std::max<size_t>(1, budget / bytes)));
 }
 }
 
@@ -83,6 +129,8 @@ struct CudaLikelihood::Storage {
     DeviceBuffer<CudaBranch> branches;
     DeviceBuffer<double> vectors, rows, categories, output;
     DeviceBuffer<int64_t> assignments;
+    DeviceBuffer<int> ids;
+    DeviceBuffer<double> packed;
     PinnedBuffer<double> staging;
     PinnedBuffer<CudaBranch> ordered;
     CudaTree tree;
@@ -95,7 +143,7 @@ struct CudaLikelihood::Storage {
           chunkSize(std::min(n, std::max(1, int((16ULL << 20) / (size_t(l) * 20 * sizeof(double)))))),
           codes(size_t(n) * l), model(1), branches(n), vectors(size_t(n) * l * 20 * batch),
           rows(size_t(n) * l * batch), categories(cats), output(size_t(l) * cats), assignments(l),
-          staging(size_t(chunkSize) * l * 20), ordered(n),
+          ids(chunkSize), packed(size_t(chunkSize) * l * 20), staging(packed.size()), ordered(n),
           tree{n, l, codes.data(), vectors.data(), model.data()}, minimum(minRelative) {
         int device;
         cudaCheck(cudaGetDevice(&device));
@@ -151,6 +199,47 @@ void CudaLikelihood::transfer(int first, int nodes, bool upload) {
     if (upload) s.stream.upload(d, stage(), nodes * stride);
     else s.stream.download(stage(), d, nodes * stride);
     s.stream.wait();
+}
+
+void CudaLikelihood::transfer(const int *ids, int nodes, bool upload) {
+    auto &s = *storage;
+    const size_t stride = size_t(s.sites) * 20;
+    s.stream.upload(s.ids.data(), ids, nodes);
+    const dim3 grid(nodes, (stride + block - 1) / block);
+    if (upload) {
+        s.stream.upload(s.packed.data(), stage(), nodes * stride);
+        copyProfiles<true><<<grid, block, 0, s.stream>>>(s.tree, s.ids.data(), s.packed.data());
+    } else {
+        copyProfiles<false><<<grid, block, 0, s.stream>>>(s.tree, s.ids.data(), s.packed.data());
+        s.stream.download(stage(), s.packed.data(), nodes * stride);
+    }
+    s.stream.wait();
+}
+
+double CudaLikelihood::logLikelihood(const std::vector<CudaBranch> &postorder, const double *rates,
+                                    int count, const int64_t *ratecat) {
+    auto &s = *storage;
+    int rows = postorder.size();
+    std::copy(postorder.begin(), postorder.end(), s.ordered.data());
+    const auto &root = postorder.back();
+    if (root.third >= 0)
+        s.ordered.data()[rows++] = {0, root.node, root.third, -1, 0, 0, 0, root.lenThird, 0};
+    s.stream.upload(s.branches.data(), s.ordered.data(), rows);
+    s.stream.upload(s.categories.data(), rates, count);
+    s.stream.upload(s.assignments.data(), ratecat, s.sites);
+    // The final three-way pair alone needs a fresh posterior.
+    if (root.third >= 0)
+        level<false><<<1, block, 40 * count * sizeof(double), s.stream>>>(
+            s.tree, s.branches.data() + rows - 2, s.categories.data(), count, s.assignments.data(),
+            s.minimum, nullptr);
+    branchLogLk<<<rows, block, (20 * count + s.sites) * sizeof(double), s.stream>>>(
+        s.tree, s.branches.data(), s.categories.data(), count, s.assignments.data(), s.minimum, s.rows.data());
+    std::vector<double> scores(rows);
+    s.stream.download(scores.data(), s.rows.data(), rows);
+    s.stream.wait();
+    double total = 0.0;
+    for (double score : scores) total += score;
+    return total;
 }
 
 void CudaLikelihood::sweep(const std::vector<CudaBranch> &postorder, const double *rates,

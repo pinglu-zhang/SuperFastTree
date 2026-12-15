@@ -2,6 +2,7 @@
 
 #include <cuda_runtime.h>
 #include <stdexcept>
+#include <utility>
 
 namespace veryfasttree {
 inline void cudaCheck(cudaError_t status) {
@@ -25,6 +26,14 @@ public:
     DeviceBuffer &operator=(const DeviceBuffer &) = delete;
     T *data() const { return ptr; }
     size_t size() const { return count; }
+    void grow(size_t n, cudaStream_t stream) {
+        if (n <= count) return;
+        DeviceBuffer<T> larger(n);
+        cudaCheck(cudaMemcpyAsync(larger.data(), ptr, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
+        cudaCheck(cudaStreamSynchronize(stream));
+        std::swap(ptr, larger.ptr);
+        std::swap(count, larger.count);
+    }
 };
 template<class T> using PinnedBuffer = DeviceBuffer<T, true>;
 

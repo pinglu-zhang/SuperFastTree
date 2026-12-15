@@ -39,6 +39,9 @@ public:
     int chunk() const;
     double *stage();
     void transfer(int first, int nodes, bool upload);
+    void transfer(const int *ids, int nodes, bool upload);
+    double logLikelihood(const std::vector<CudaBranch> &postorder, const double *rates, int count,
+                         const int64_t *ratecat);
     void sweep(const std::vector<CudaBranch> &postorder, const double *rates, int count, double *result);
     bool recompute(const std::vector<CudaBranch> &postorder, const double *rates, int count,
                    const int64_t *ratecat);

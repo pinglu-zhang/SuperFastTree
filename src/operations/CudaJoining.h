@@ -11,10 +11,11 @@ namespace veryfasttree {
     struct alignas(32) CudaDistanceMatrix {
         double distance[20][20], freq[20][20], eigen[20], total[20];
     };
-    struct CudaSite {
+    // Read the code and weight from the same sector for constant sites.
+    struct alignas(16) CudaSite {
         double weight;
-        double freq[20];
         int code;
+        double freq[20];
     };
     // Leaves occupy [0, leaves). Internal nodes are mapped to recyclable slots.
     class CudaJoining {
@@ -24,10 +25,12 @@ namespace veryfasttree {
         CudaJoining(int leaves, int sites, int m, const CudaDistanceMatrix &matrix,
                     const std::vector<const char *> &codes);
         ~CudaJoining();
-        CudaSite *staging();
-        void join(int node, int a, int b, int active, bool reset);
+        void join(int node, int a, int b, double lambda, int active, bool reset);
         const CudaDistance *seed(int node);
+        // The pinned ID and answer buffers belong to one outstanding query.
+        void submit(const int *left, int rows, const int *right, int cols, bool leaves = false);
+        const CudaDistance *collect();
         const CudaDistance *pairs(const int *left, int rows, const int *right, int cols, bool leaves = false);
-        std::vector<int> rows, cols;
+        std::vector<int> rows, cols, colIndex;
     };
 }

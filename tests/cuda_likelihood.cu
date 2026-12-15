@@ -61,6 +61,21 @@ int main() {
     if (!engine.recompute(branches, rates, cats, category)) return 1;
     engine.transfer(n, n - 2, false);
 
+    // A noncontiguous frontier in cursor order. Exchange two rows, fetch
+    // them in the opposite order, then restore before checking the CAT log.
+    const int ids[] = {12, 9}, reversed[] = {9, 12};
+    const int stride = sites * 20;
+    std::vector<double> original(engine.stage(), engine.stage() + (n - 2) * stride);
+    engine.transfer(ids, 2, false);
+    engine.transfer(reversed, 2, true);
+    engine.transfer(reversed, 2, false);
+    for (int j = 0; j < 2; ++j)
+        for (int k = 0; k < stride; ++k)
+            compare(original[(ids[j] - n) * stride + k], engine.stage()[j * stride + k],
+                    ids[j], k / 20, k % 20);
+    engine.transfer(ids, 2, true);
+    engine.transfer(n, n - 2, false);
+    std::vector<double> terms((branches.size() + 1) * sites);
     for (int r = 0; r < cats; ++r) {
         for (int pos = 0; pos < sites; ++pos) {
             const double *profile[n * 2];
@@ -92,6 +107,8 @@ int main() {
                     profile[b.node] = out;
                 } else profile[b.node] = nullptr;
                 if (category[pos] == r) {
+                    terms[b.order * sites + pos] = pair(b.a, b.b, b.lenPair);
+                    if (b.third >= 0) terms[(b.order + 1) * sites + pos] = pair(b.node, b.third, b.lenThird);
                     const double *gpu = engine.stage() + ((b.node - n) * sites + pos) * 20;
                     if (profile[b.node]) {
                         for (int j = 0; j < 20; ++j) compare(profile[b.node][j], gpu[j], b.node, pos, j);
@@ -107,5 +124,22 @@ int main() {
             compare(loglk + deterministic_log(product), output[r * sites + pos], -1, pos, r);
         }
     }
+    double total = 0;
+    for (size_t i = 0; i <= branches.size(); ++i) {
+        double lk = 1.0, loglk = 0.0;
+        for (int p = 0; p < sites; ++p) {
+            lk *= terms[i * sites + p];
+            while (lk < Constants::LkUnderflow) {
+                lk *= Constants::LkUnderflowInv;
+                loglk -= Constants::LogLkUnderflow;
+            }
+            while (lk > Constants::LkUnderflowInv) {
+                lk *= Constants::LkUnderflow;
+                loglk += Constants::LogLkUnderflow;
+            }
+        }
+        total += loglk + deterministic_log(lk);
+    }
+    compare(total, engine.logLikelihood(branches, rates, cats, category), -1, -1, -1);
     std::cout << "Identical postorder site log likelihoods and CAT profiles across " << cats << " rates\n";
 }
