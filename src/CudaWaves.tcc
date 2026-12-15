@@ -110,8 +110,12 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     std::vector<int> owned, missing;
     std::vector<ibool> seen(maxnode);
     const int workers = options.threads - 1;
-    // Keep the majority of the wide work on the device at 16 threads.
-    const int64_t target = nSeqs * workers / (workers + 24);
+    // A device NNI wave runs up to three topology trials, while the
+    // host can stop individual trials early. Give the GPU less work in
+    // these passes than in the regular length sweeps. The weights are
+    // throughput estimates in host workers, measured on fixed cuts.
+    const int deviceWorkers = nni ? 4 : 12;
+    const int64_t target = nSeqs * workers / (workers + deviceWorkers);
     int count = 0;
     while (count + 1 < int(cuts.size()) && int64_t(owned.size()) < target) {
         const int cut = cuts[count++];
