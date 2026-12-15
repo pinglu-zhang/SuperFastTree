@@ -64,12 +64,22 @@ double pairLog(const Profile &a, const Profile &b, double length, double *row = 
                bool prepared = false) {
     auto e = multipliers(length);
     double product = 1.0, loglk = 0.0;
+    // Independent reference, using frexp instead of extracting exponent bits.
+    double lanes[4][32];
+    for (auto &warp : lanes) std::fill_n(warp, 32, 1.0);
+    int scale = 0;
     for (int p = 0; p < sites; ++p) {
         if (std::isnan(a[p][0]) && std::isnan(b[p][0])) continue;
         const double *rate = e[category[p]].data();
         const double term = prepared ? dot20(read(a[p]), read(b[p]), rate)
                                      : dot20(rate, read(a[p]), read(b[p]));
         if (row) row[p] *= term;
+        if (prepared) {
+            double &lane = lanes[(p / 32) % 4][p % 32];
+            int e;
+            lane = 2.0 * std::frexp(lane * term, &e);
+            scale += e - 1;
+        }
         product *= term;
         while (product < Constants::LkUnderflow) {
             product *= Constants::LkUnderflowInv;
@@ -80,7 +90,15 @@ double pairLog(const Profile &a, const Profile &b, double length, double *row = 
             loglk += Constants::LogLkUnderflow;
         }
     }
-    return loglk + deterministic_log(product);
+    const double serial = loglk + deterministic_log(product);
+    if (!prepared) return serial;
+    for (auto &warp : lanes)
+        for (int d = 16; d; d /= 2)
+            for (int i = 0; i < d; ++i) warp[i] *= warp[i + d];
+    const double x = (lanes[0][0] * lanes[2][0]) * (lanes[1][0] * lanes[3][0]);
+    const double result = deterministic_log(x) + scale * 0.69314718055994530942;
+    if (std::abs(result - serial) > 1e-10) std::abort();
+    return result;
 }
 
 double optimize(const Profile &a, const Profile &b, double &length) {

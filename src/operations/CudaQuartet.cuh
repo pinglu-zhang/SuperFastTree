@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Brent.h"
+#include "SiteProduct.h"
 #include "CudaQuartets.h"
 #include "DeterministicMath.h"
 #include <math_constants.h>
@@ -8,12 +9,13 @@
 namespace veryfasttree {
 namespace quartet {
 
-// Each job has two posteriors, one triplet, and (for alignments
-// exceeding the shared-memory budget) one transposed array of products.
-constexpr int temporaries = 4;
+// Each topology gets two posteriors, one triplet and transposed products.
+// Four read-only input slots are shared by the three trials of a job.
+constexpr int inputs = 12;
+constexpr int temporaries = inputs + 4;
 
-// All lanes execute the same scalar search. The rate table and site terms
-// are cooperative, with a single ordered fold to retain underflow boundaries.
+// All lanes execute the same scalar search. Prepared searches distribute the
+// products over fixed lanes. One-shot scores retain the original serial fold.
 struct Block {
     CudaTree tree;
     int categories, accuracy, upCapacity;
@@ -23,21 +25,28 @@ struct Block {
     bool sharedProducts;
     int upLimit;
     double *overflow;
+    double *scratchProfiles;
 
     __device__ int temporary(int index) const {
-        return -(upCapacity + temporaries * (int) blockIdx.x + index + 1);
+        const int base = temporaries * int(blockIdx.x);
+        const int offset = index < inputs ? 4 * int(blockIdx.z) + index : index;
+        return -(upCapacity + base + offset + 1);
     }
 
     __device__ double *vectors(int node, int pos) const {
         if (node >= 0) return tree.profile(node, pos);
         int index = -node - 1;
-        if (overflow && index >= upLimit) {
-            if (index < upCapacity)
-                return overflow + (size_t(index - upLimit) * tree.sites + pos) * 20;
-            // Per-job temporaries always follow the resident ancestor bank.
-            index -= upCapacity - upLimit;
-        }
+        if (index >= upCapacity)
+            return scratchProfiles + (size_t(index - upCapacity) * tree.sites + pos) * 20;
+        if (index >= upLimit)
+            return overflow + (size_t(index - upLimit) * tree.sites + pos) * 20;
         return workspace + (size_t(index) * tree.sites + pos) * 20;
+    }
+
+    __device__ int input(int node, int k) const {
+        const bool mapped = node >= 0 ? node >= tree.leaves + tree.resident
+                                      : -node - 1 >= upLimit;
+        return mapped ? temporary(inputs + k) : node;
     }
 
     __device__ const double *read(int node, int pos) const {
@@ -78,7 +87,9 @@ struct Block {
 
     __device__ double *products() const {
         extern __shared__ double scratch[];
-        return sharedProducts ? scratch + categories * 20 + tree.sites + 1 : vectors(temporary(3), 0);
+        // One-shot site terms are written only after the last use of a
+        // prepared pair, so both can follow the exponential table.
+        return sharedProducts ? scratch + categories * 20 : vectors(temporary(3), 0);
     }
 
     __device__ void preparePair(int a, int b) const {
@@ -103,6 +114,8 @@ struct Block {
         double *terms = scratch + categories * 20;
         exponentials(scratch, length);
         __syncthreads();
+        double partial = 1.0;
+        int power = 0;
         for (int p = threadIdx.x; p < tree.sites; p += blockDim.x) {
             double value = 1.0;
             const double *exp = scratch + 20 * ratecat[p];
@@ -119,12 +132,35 @@ struct Block {
                 if (left != tree.model->freq[20] || right != tree.model->freq[20])
                     value = dot20(exp, left, right);
             }
-            terms[p] = value;
+            if (prepared) partial = normalizedProduct(partial * value, power);
+            else terms[p] = value;
             if (sites) {
                 sites[p] = first ? value : sites[p] * value;
             }
         }
         __syncthreads();
+        if (prepared) {
+            // All rate reads have completed. Reuse the rate table for four
+            // warp products and their exact integer scale factors.
+            #pragma unroll
+            for (int d = 16; d; d >>= 1) {
+                partial *= __shfl_down_sync(0xffffffff, partial, d);
+                power += __shfl_down_sync(0xffffffff, power, d);
+            }
+            if ((threadIdx.x & 31) == 0) {
+                scratch[threadIdx.x / 32] = partial;
+                scratch[4 + threadIdx.x / 32] = power;
+            }
+            __syncthreads();
+            if (threadIdx.x == 0) {
+                const int scale = int((scratch[4] + scratch[5]) + (scratch[6] + scratch[7]));
+                scratch[0] = logProduct((scratch[0] * scratch[2]) * (scratch[1] * scratch[3]), scale);
+            }
+            __syncthreads();
+            const double result = scratch[0];
+            __syncthreads();
+            return result;
+        }
         // Each lane stops at its own prefix. All eight start with the
         // actual running product and multiply in site order. An associative
         // warp scan would round intermediate products differently.
@@ -228,6 +264,18 @@ struct Block {
     }
 };
 
+// Use contiguous loads across lanes for host-mapped vectors. Downward and
+// ancestor slots have different resident boundaries. Keep the original IDs
+// in the job so that the host can apply a swap without translating it back.
+__global__ void gatherInputs(Block block, const CudaQuartet *jobs) {
+    const int k = blockIdx.y, node = jobs[blockIdx.x].node[k];
+    const int dst = block.input(node, k);
+    if (dst == node) return;
+    const auto *from = block.vectors(node, 0);
+    auto *to = block.vectors(dst, 0);
+    for (int i = threadIdx.x; i < block.tree.sites * 20; i += blockDim.x) to[i] = from[i];
+}
+
 __global__ void prepareUp(Block block, const CudaQuartet *jobs) {
     const CudaQuartet &q = jobs[blockIdx.x];
     block.posterior(q.node[0], q.node[2], q.node[3], q.length[2], q.length[3]);
@@ -244,15 +292,16 @@ __global__ void optimizeLengths(Block block, CudaQuartet *jobs) {
     CudaQuartet &q = jobs[blockIdx.x];
     double len[3] = {q.length[0], q.length[1], q.length[2]};
     const int other = block.temporary(0);
+    const int nodes[] = {block.input(q.node[0], 0), block.input(q.node[1], 1), block.input(q.node[2], 2)};
     for (int round = 0; round < 2; ++round) {
         for (int a = 0; a < 3; ++a) {
             const int b = (a + 1) % 3, c = (a + 2) % 3;
-            block.posterior(other, q.node[b], q.node[c], len[b], len[c]);
-            block.optimize(q.node[a], other, len[a]);
+            block.posterior(other, nodes[b], nodes[c], len[b], len[c]);
+            block.optimize(nodes[a], other, len[a]);
         }
     }
     if (q.node[3] >= 0) {
-        block.posterior(q.node[3], q.node[0], q.node[1], len[0], len[1]);
+        block.posterior(q.node[3], nodes[0], nodes[1], len[0], len[1]);
     }
     if (threadIdx.x == 0) {
         for (int i = 0; i < 3; ++i) {
@@ -263,7 +312,8 @@ __global__ void optimizeLengths(Block block, CudaQuartet *jobs) {
 
 __global__ void testSplits(Block block, CudaQuartet *jobs, double *rows) {
     CudaQuartet &q = jobs[blockIdx.x];
-    const int a = q.node[0], b = q.node[1], c = q.node[2], d = q.node[3];
+    const int a = block.input(q.node[0], 0), b = block.input(q.node[1], 1);
+    const int c = block.input(q.node[2], 2), d = block.input(q.node[3], 3);
     const double *len = q.length;
     double ac[5] = {len[0], len[2], len[1], len[3], len[4]};
     double ad[5] = {len[0], len[3], len[2], len[1], len[4]};
@@ -286,56 +336,89 @@ __global__ void testSplits(Block block, CudaQuartet *jobs, double *rows) {
     }
 }
 
-// Keep all three trials with their owner for the entire search. AB is
-// always evaluated first, so a star never starts either alternate center.
-__global__ void optimizeNNI(Block block, CudaQuartet *jobs) {
+// The center test is a dependency of all three fits. Its two posteriors
+// stay in the AB slots until optimizeSides consumes them. A kernel boundary
+// publishes the star decision before either alternative touches the inputs.
+struct Trials {
+    double length[3][5], score[3];
+    unsigned active;
+};
+
+__global__ void testCenter(Block block, CudaQuartet *jobs, Trials *trials, int round) {
     CudaQuartet &q = jobs[blockIdx.x];
-    const int a = q.node[0], b = q.node[1], c = q.node[2], d = q.node[3];
-    const double *l = q.length;
+    Trials &t = trials[blockIdx.x];
+    if (round && !t.active) return;
+    const int a = block.input(q.node[0], 0), b = block.input(q.node[1], 1);
+    const int c = block.input(q.node[2], 2), d = block.input(q.node[3], 3);
+    const auto *l = round ? t.length[0] : q.length;
     double ab[5] = {l[0], l[1], l[2], l[3], l[4]};
-    double ac[5] = {l[0], l[2], l[1], l[3], l[4]};
-    double ad[5] = {l[0], l[3], l[2], l[1], l[4]};
-    double x, y = 0, z = 0;
-    bool tryAC = true, tryAD = true;
-    const double limit = Constants::closeLogLkLimit;
+    const double center = block.optimizeCenter(a, b, c, d, ab);
     const double xmin = Constants::MLMinBranchLengthDouble;
-    for (int round = 0; round < max(2, block.accuracy); ++round) {
-        const double center = block.optimizeCenter(a, b, c, d, ab);
-        if (block.pair<true>(0, 0, xmin) < center - limit) {
-            const double left = block.pair(a, b, ab[0] + ab[1]);
-            const double right = block.pair(c, d, ab[2] + ab[3]);
-            if (threadIdx.x == 0) {
-                q.star = true;
-                q.choice = 0;
-                q.loglk[0] = center + (left + right);
-                q.loglk[1] = q.loglk[2] = -1e20;
-                q.length[4] = ab[4];
+    if (block.pair<true>(0, 0, xmin) < center - Constants::closeLogLkLimit) {
+        const double left = block.pair(a, b, ab[0] + ab[1]);
+        const double right = block.pair(c, d, ab[2] + ab[3]);
+        if (!threadIdx.x) {
+            t.active = 0;
+            q.star = true;
+            q.choice = 0;
+            q.loglk[0] = center + (left + right);
+            q.loglk[1] = q.loglk[2] = -1e20;
+            q.length[4] = ab[4];
+        }
+        return;
+    }
+    if (!threadIdx.x) {
+        for (int k = 0; k < 5; ++k) t.length[0][k] = ab[k];
+        if (!round) {
+            t.active = 7;
+            for (int k = 0; k < 5; ++k) {
+                t.length[1][k] = l[k == 1 ? 2 : k == 2 ? 1 : k];
+                t.length[2][k] = l[k == 1 ? 3 : k == 3 ? 1 : k];
             }
-            return;
-        }
-        x = block.optimizeSides(a, b, c, d, ab, nullptr);
-        if (tryAC) y = block.optimizeQuartet(a, c, b, d, ac, nullptr);
-        if (tryAD) z = block.optimizeQuartet(a, d, c, b, ad, nullptr);
-        if (block.accuracy < 2) {
-            if (y < x - limit || (ac[4] <= 2 * xmin && y < x)) tryAC = false;
-            if (z < x - limit || (ad[4] <= 2 * xmin && z < x)) tryAD = false;
-            if ((!tryAC && !tryAD) || (y > x + limit && y > z + limit)
-                || (z > x + limit && z > y + limit)) break;
         }
     }
-    if (threadIdx.x == 0) {
-        x += q.votes[0];
-        y += q.votes[1];
-        z += q.votes[2];
-        q.star = false;
-        q.loglk[0] = x;
-        q.loglk[1] = y;
-        q.loglk[2] = z;
-        q.choice = y > x && y > z ? 1 : z > x && z > y ? 2 : 0;
-        #pragma unroll
-        for (int k = 0; k < 5; ++k)
-            q.length[k] = q.choice == 1 ? ac[k] : q.choice == 2 ? ad[k] : ab[k];
+}
+
+__global__ void optimizeNNI(Block block, const CudaQuartet *jobs, Trials *trials) {
+    const int k = blockIdx.z;
+    Trials &t = trials[blockIdx.x];
+    if (!(t.active & (1u << k))) return;
+    const auto &q = jobs[blockIdx.x];
+    const int a = block.input(q.node[0], 0), b = block.input(q.node[1], 1);
+    const int c = block.input(q.node[2], 2), d = block.input(q.node[3], 3);
+    double len[5];
+    for (int j = 0; j < 5; ++j) len[j] = t.length[k][j];
+    const double score = k == 0 ? block.optimizeSides(a, b, c, d, len, nullptr)
+                       : k == 1 ? block.optimizeQuartet(a, c, b, d, len, nullptr)
+                                : block.optimizeQuartet(a, d, c, b, len, nullptr);
+    if (!threadIdx.x) {
+        t.score[k] = score;
+        for (int j = 0; j < 5; ++j) t.length[k][j] = len[j];
     }
+}
+
+// Each job retains the previous score of a pruned alternative, just as on
+// the CPU. Add gap votes only after all requested rounds have completed.
+__global__ void selectNNI(CudaQuartet *jobs, Trials *trials, int count, int round, int accuracy) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count || !trials[i].active) return;
+    auto &t = trials[i];
+    const double x = t.score[0], y = t.score[1], z = t.score[2];
+    if (accuracy < 2) {
+        const double limit = Constants::closeLogLkLimit;
+        const double tiny = 2 * Constants::MLMinBranchLengthDouble;
+        if (y < x - limit || (t.length[1][4] <= tiny && y < x)) t.active &= ~2u;
+        if (z < x - limit || (t.length[2][4] <= tiny && z < x)) t.active &= ~4u;
+        if ((y > x + limit && y > z + limit) || (z > x + limit && z > y + limit)) t.active = 1;
+    }
+    if (t.active != 1 && round + 1 < max(2, accuracy)) return;
+    t.active = 0;
+    auto &q = jobs[i];
+    q.star = false;
+    for (int j = 0; j < 3; ++j) q.loglk[j] = t.score[j] + q.votes[j];
+    const double *r = q.loglk;
+    q.choice = r[1] > r[0] && r[1] > r[2] ? 1 : r[2] > r[0] && r[2] > r[1] ? 2 : 0;
+    for (int j = 0; j < 5; ++j) q.length[j] = t.length[q.choice][j];
 }
 
 }

@@ -41,7 +41,7 @@ class CudaLikelihood {
     std::unique_ptr<Storage> storage;
 public:
     CudaLikelihood(int n, int l, int cats, double minRelative, const CudaModel &model,
-                   const std::vector<const char *> &codes, size_t profileBytes = 20ULL << 30);
+                   const std::vector<const char *> &codes, size_t profileBytes = 18ULL << 30);
     ~CudaLikelihood();
     CudaTree tree();
     int chunk() const;

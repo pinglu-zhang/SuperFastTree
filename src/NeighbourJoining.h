@@ -119,7 +119,7 @@ namespace veryfasttree {
         /* Sets SH-like support values if nBootstrap>0 */
         void testSplitsML(SplitCount &splitcount);
 
-        // Try disjoint two-edge moves on weak protein splits before the final NNI pass.
+        // Try disjoint path moves on weak protein splits before the final NNI pass.
         void tryMLReattachments(const std::vector<NNIStats> &stats);
 
         void initNNIStats(std::vector<NNIStats> &stats);

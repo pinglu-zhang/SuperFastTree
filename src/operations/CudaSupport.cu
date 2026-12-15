@@ -95,7 +95,8 @@ struct CudaQuartets::Storage {
     PinnedBuffer<CudaQuartet> host, pending;
     size_t queued = 0;
     DeviceBuffer<CudaQuartet> jobs;
-    DeviceBuffer<double> rates, workspace;
+    DeviceBuffer<quartet::Trials> trials;
+    DeviceBuffer<double> rates, workspace, scratchProfiles;
     MappedBuffer<double> overflow;
     DeviceBuffer<int64_t> categories;
     quartet::Block block;
@@ -113,15 +114,20 @@ struct CudaQuartets::Storage {
 
     Storage(CudaTree tree, int n, int accuracy, int capacity, int upCapacity, size_t upBytes)
             : upLimit(residentSlots(upBytes, tree.sites)),
-              host(capacity), pending(8 * capacity), jobs(capacity), rates(n),
-              workspace(elements(std::min(upCapacity, upLimit), capacity, tree.sites)),
+              host(capacity), pending(8 * capacity), jobs(capacity), trials(capacity), rates(n),
+              workspace(elements(std::max(1, std::min(upCapacity, upLimit)), 0, tree.sites)),
+              scratchProfiles(elements(0, capacity, tree.sites)),
               overflow(elements(std::max(0, upCapacity - upLimit), 0, tree.sites)),
               categories(tree.sites),
               block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(),
-                    false, upLimit, overflow.data()} {}
+                    false, upLimit, overflow.data(), scratchProfiles.data()} {}
 
     void submit(int count) {
         stream.upload(jobs.data(), host.data(), count);
+    }
+    void gather(int count, int inputs) {
+        if (block.tree.overflow || block.overflow)
+            quartet::gatherInputs<<<dim3(count, inputs), 256, 0, stream>>>(block, jobs.data());
     }
     void wait() {
         stream.wait();
@@ -145,7 +151,7 @@ void CudaQuartets::reserveUp(int slots) {
     Storage &s = *buffers;
     if (slots <= s.block.upCapacity) return;
     const int resident = std::min(slots, s.upLimit);
-    s.workspace.grow(Storage::elements(resident, s.host.size(), s.block.tree.sites), s.stream);
+    s.workspace.grow(Storage::elements(resident, 0, s.block.tree.sites), s.stream);
     s.overflow.grow(Storage::elements(slots - resident, 0, s.block.tree.sites), s.stream);
     s.block.workspace = s.workspace.data();
     s.block.overflow = s.overflow.data();
@@ -161,16 +167,17 @@ void CudaQuartets::setRates(int n, const double *rate, const int64_t *ratecat) {
     s.stream.upload(s.rates.data(), rate, n);
     s.stream.upload(s.categories.data(), ratecat, sites);
 
-    // Posterior construction uses two rate tables. Brent needs one table,
-    // one scalar per site and, when space permits, the reusable products.
+    // Posterior construction uses two rate tables. Pair scores need one
+    // table followed by either one-shot terms or reusable Brent products.
     int device, limit;
     cudaCheck(cudaGetDevice(&device));
     cudaCheck(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-    const int cached = (20 * n + 21 * sites + 1) * sizeof(double);
+    const int cached = 20 * (n + sites) * sizeof(double);
     s.block.sharedProducts = cached <= limit;
     s.shared = std::max(40 * n, 20 * n + sites + 1) * sizeof(double);
     if (s.block.sharedProducts && cached > 48 * 1024) {
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeLengths, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
+        cudaCheck(cudaFuncSetAttribute(quartet::testCenter, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeNNI, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::testSplits, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
     }
@@ -211,6 +218,7 @@ void CudaQuartets::scoreCherries(int count) {
 void CudaQuartets::optimizeLengths(int count) {
     Storage &s = *buffers;
     s.submit(count);
+    s.gather(count, 3);
     quartet::optimizeLengths<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data());
     s.receive(count);
 }
@@ -218,13 +226,20 @@ void CudaQuartets::optimizeLengths(int count) {
 void CudaQuartets::optimizeNNI(int count) {
     Storage &s = *buffers;
     s.submit(count);
-    quartet::optimizeNNI<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data());
+    s.gather(count, 4);
+    for (int round = 0; round < std::max(2, s.block.accuracy); ++round) {
+        quartet::testCenter<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data(), s.trials.data(), round);
+        quartet::optimizeNNI<<<dim3(count, 1, 3), 128, s.shared, s.stream>>>(s.block, s.jobs.data(), s.trials.data());
+        quartet::selectNNI<<<(count + 127) / 128, 128, 0, s.stream>>>(
+            s.jobs.data(), s.trials.data(), count, round, s.block.accuracy);
+    }
     s.receive(count);
 }
 
 const int *CudaQuartets::testSplits(int count, CudaSupport &support) {
     Storage &s = *buffers;
     s.submit(count);
+    s.gather(count, 4);
     quartet::testSplits<<<count, 128, s.shared, s.stream>>>(s.block, s.jobs.data(),
                                                            support.buffers->deviceRows.data());
     s.receive(count);

@@ -144,6 +144,20 @@ int main() {
                 }
             }
         }
+        // Changed endpoints and stale out-distances can have different widths.
+        const auto *ref = engine.pairs(rows.data(), 2, active.data(), width);
+        const std::vector<CudaDistance> expected(ref, ref + 2 * width);
+        for (int prefix : {0, width / 3, width}) {
+            engine.cols.assign(active.begin(), active.begin() + width);
+            engine.submitCandidates(rows[1], prefix);
+            const auto *got = engine.collect();
+            for (int i = 0; i < width; ++i) {
+                if (std::memcmp(got + i, &expected[(i < prefix ? 0 : width) + i], sizeof(*got))) {
+                    std::cerr << "Mixed NJ row mismatch at " << i << " for prefix " << prefix << '\n';
+                    return 1;
+                }
+            }
+        }
     }
     std::cout << "Bit-identical NJ profile and out distances after weighted joins and resets\n";
 }

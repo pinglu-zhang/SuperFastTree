@@ -1,4 +1,5 @@
 #include "../src/operations/DeterministicExp20.h"
+#include "../src/operations/SiteProduct.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -65,6 +66,19 @@ int main() {
     for (int i = 0; i < 1000000; ++i) {
         checkExp(i % 4 ? full(rng) : small(rng));
         checkLog(i % 4 ? math_detail::value(bits(rng)) : 1.0 + small(rng));
+    }
+    // A product on this scale overflows or underflows without an exponent
+    // accumulator. Exercise partial warps, lane reuse and missing sites.
+    for (int count : {1, 31, 32, 33, 127, 128, 129, 519, 4097}) {
+        SiteProduct product;
+        long double reference = 0;
+        for (int i = 0; i < count; ++i) {
+            if (i % 11 == 7) continue;
+            const double term = std::ldexp(1.0 + (i % 17) / 32.0, i % 3 ? -700 : 800);
+            product.multiply(i, term);
+            reference += std::log(static_cast<long double>(term));
+        }
+        if (std::abs(product.logLikelihood() - reference) > 1e-12L * (1 + std::abs(reference))) return 1;
     }
     double eigen[20], out[20];
     for (int i = 0; i < 50000; ++i) {

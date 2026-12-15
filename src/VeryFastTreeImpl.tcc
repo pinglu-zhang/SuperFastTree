@@ -351,7 +351,7 @@ AbsFastTreeImpl(void)::run() {
                     }
                     if (bConverged || iMLnni == MLnniToDo - 2) {
                         nj.tryMLReattachments(nni_stats);
-                        // Revisit all edges after the radius-two search.
+                        // Revisit all edges after the path search.
                         nni_stats.clear();
                         nj.initNNIStats(nni_stats);
                         if (options.verbose) {

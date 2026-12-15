@@ -23,48 +23,35 @@ AbsNeighbourJoining(bool)::batchCandidates(std::vector<Besthit> &hits, int64_t a
 }
 
 AbsNeighbourJoining(bool)::queueCandidates(const std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
-    auto &rows = gpu->rows;
-    rows.clear();
-    if (hits.size() < 64) return false;
+    gpu->outCount = -1;
+    if (hits.size() < 32) return false;
     const auto needsDistance = [&](const Besthit &h) {
         return changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0;
     };
     const int64_t stale = active + (int64_t) (active * options.staleOutLimit);
-    int changed = 0, expired = 0;
-    for (const auto &h : hits) {
-        changed += needsDistance(h);
-        expired += nOutDistActive[h.j] > stale;
-    }
-    // Only actual scans count toward the offload threshold. Small rows use
-    // the host profiles, which the join maintains for BIONJ in any case.
-    // Piggyback a few stale partners when both rows fit the short-pair kernel.
-    const bool scan = changed >= 64;
-    const bool refresh = expired >= 64 || (scan && expired && changed + expired < 256);
-    if (!scan && !refresh) return false;
+    // Pack two unequal rows into one queue. In a long join list even a
+    // handful of stale partners used to force serial CPU profile scans.
     auto &ids = gpu->cols;
     ids.clear();
     for (const auto &h : hits)
-        if ((scan && needsDistance(h)) || (refresh && nOutDistActive[h.j] > stale)) ids.push_back(h.j);
-    if (refresh) rows.push_back(-1);
-    if (scan) rows.push_back(hits.front().i);
-    gpu->submit(rows.data(), rows.size(), ids.data(), ids.size());
+        if (nOutDistActive[h.j] > stale) ids.push_back(h.j);
+    const int expired = ids.size();
+    for (const auto &h : hits)
+        if (needsDistance(h)) ids.push_back(h.j);
+    if (ids.size() < 32) return false;
+    gpu->outCount = expired;
+    gpu->submitCandidates(hits.front().i, expired);
     return true;
 }
 
 AbsNeighbourJoining(void)::finishCandidates(std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
-    const bool refresh = gpu->rows.front() == -1, scan = gpu->rows.back() >= 0;
-    const int64_t stale = active + (int64_t) (active * options.staleOutLimit);
-    const auto *distances = gpu->collect();
-    const auto *scores = distances + (refresh ? gpu->cols.size() : 0);
-    int k = 0;
+    const auto *result = gpu->collect();
+    for (int k = 0; k < gpu->outCount; ++k)
+        finishCudaOut(gpu->cols[k], *result++, active);
     for (auto &h : hits) {
-        const bool update = refresh && nOutDistActive[h.j] > stale;
-        const bool score = changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0;
-        if (update) finishCudaOut(h.j, distances[k], active);
-        if (scan && score) finishCudaHit(h, scores[k], active);
-        else if (score) setDistCriterion(active, h);
+        if (changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0)
+            finishCudaHit(h, *result++, active);
         else setCriterion(active, h);
-        k += update || (scan && score);
     }
 }
 

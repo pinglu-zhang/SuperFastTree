@@ -100,13 +100,13 @@ __device__ __forceinline__ CudaDistance term(const Profiles &p, const PairTable 
 // A refresh has enough independent pairs for one ordered fold per lane.
 // Each block is exactly one warp, sharing one read-only model.
 __global__ void profilePairs(Profiles p, const int *rows, const int *cols, int nc,
-                             size_t count, CudaDistance *result) {
+                             size_t count, CudaDistance *result, int expired) {
     __shared__ PairTable table;
     table.load(p.model);
     __syncwarp();
     const size_t k = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (k >= count) return;
-    const int a = rows[k / nc], b = cols[k % nc];
+    const int a = rows[k / nc + (k < size_t(expired))], b = cols[k % nc];
     CudaDistance sum = {};
     if (a != -2 && b != -2) {
         for (int i = 0; i < p.sites; ++i) {
@@ -119,12 +119,12 @@ __global__ void profilePairs(Profiles p, const int *rows, const int *cols, int n
 }
 
 // For a short row, parallelize within each pair to hide site load latency.
-__global__ void shortPairs(Profiles p, const int *rows, const int *cols, CudaDistance *result) {
+__global__ void shortPairs(Profiles p, const int *rows, const int *cols, CudaDistance *result, int expired) {
     __shared__ PairTable table;
     table.load(p.model);
     __syncthreads();
     __shared__ CudaDistance terms[block];
-    int a = rows[blockIdx.y], b = cols[blockIdx.x];
+    int a = rows[blockIdx.y + (int(blockIdx.x) < expired)], b = cols[blockIdx.x];
     double sum = 0, count = 0;
     for (int first = 0; first < p.sites; first += block) {
         int i = first + threadIdx.x;
@@ -321,11 +321,34 @@ void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool
             s.profiles, row, col, nc, s.results.data());
     } else if (size_t(nr) * nc >= wideBatch) {
         const size_t count = size_t(nr) * nc;
-        profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, col, nc, count, s.results.data());
+        profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, col, nc, count, s.results.data(), 0);
     } else {
-        shortPairs<<<dim3(nc, nr), block, 0, s.stream>>>(s.profiles, row, col, s.results.data());
+        shortPairs<<<dim3(nc, nr), block, 0, s.stream>>>(s.profiles, row, col, s.results.data(), 0);
     }
     s.stream.download(s.host.data(), s.results.data(), size_t(nr) * nc);
+}
+
+void CudaJoining::submitCandidates(int node, int expired) {
+    auto &s = *storage;
+    const int count = cols.size();
+    int *ids = s.ids.data();
+    ids[0] = s.slots[node];
+    ids[1] = -1;
+    for (int i = 0; i < count; ++i) ids[2 + i] = s.slots[cols[i]];
+    s.stream.upload(s.indices.data(), ids, count + 2);
+    if (expired && s.codeDistDirty) {
+        const int size = 20 * s.profiles.sites;
+        fillDistances<<<(size + block - 1) / block, block, 0, s.stream>>>(s.profiles);
+        s.codeDistDirty = false;
+    }
+    auto *row = s.indices.data();
+    if (count >= wideBatch) {
+        profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, row + 2, count, count,
+                                                            s.results.data(), expired);
+    } else {
+        shortPairs<<<count, block, 0, s.stream>>>(s.profiles, row, row + 2, s.results.data(), expired);
+    }
+    s.stream.download(s.host.data(), s.results.data(), count);
 }
 
 const CudaDistance *CudaJoining::collect() {

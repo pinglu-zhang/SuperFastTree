@@ -2,6 +2,7 @@
 #include "NeighbourJoining.h"
 #include "operations/DeterministicExp20.h"
 #include "operations/Brent.h"
+#include "operations/SiteProduct.h"
 #if USE_CUDA
 #include "operations/CudaSupport.h"
 #include "operations/CudaQuartets.h"
@@ -1590,7 +1591,7 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
     return (loglk);
 }
 
-// Fold the two profiles once per branch search, skipping double gaps.
+// Retain the position of double gaps for the fixed reduction lanes.
 // GPU searches round the same (left * right) product before applying rates.
 AbsNeighbourJoining(void)::preparePair(QuartetOpt &qo, Profile &a, Profile &b) {
     qo.pair1 = &a;
@@ -1603,10 +1604,11 @@ AbsNeighbourJoining(void)::preparePair(QuartetOpt &qo, Profile &a, Profile &b) {
     auto &work = mlScratch();
     work.rateOffsets.resize(nPos);
     work.products.resize(nPos * nCodeSize);
-    int64_t ia = 0, ib = 0, count = 0;
+    int64_t ia = 0, ib = 0;
     for (int64_t i = 0; i < nPos; ++i) {
         const numeric_t wa = a.weights[i], wb = b.weights[i];
         if (!wa && !wb && a.codes[i] == NOCODE && b.codes[i] == NOCODE) {
+            work.rateOffsets[i] = -1;
             continue;
         }
         if ((wa > 0 && wa < 1) || (wb > 0 && wb < 1)) {
@@ -1616,10 +1618,9 @@ AbsNeighbourJoining(void)::preparePair(QuartetOpt &qo, Profile &a, Profile &b) {
         numeric_t *fb = getFreq(b, i, ib);
         operations.vector_multiply(fa ? fa : transmat.codeFreq[(int) a.codes[i]],
                                    fb ? fb : transmat.codeFreq[(int) b.codes[i]], 20,
-                                   work.products.data() + count * nCodeSize);
-        work.rateOffsets[count++] = rates.ratecat[i] * nCodeSize;
+                                   work.products.data() + i * nCodeSize);
+        work.rateOffsets[i] = rates.ratecat[i] * nCodeSize;
     }
-    work.rateOffsets.resize(count);
     qo.prepared = &work;
 }
 
@@ -1642,27 +1643,20 @@ AbsNeighbourJoining(Precision *)::cachedEigenRates(MLScratch &work, double lengt
 AbsNeighbourJoining(double)::preparedPairLogLk(QuartetOpt &qo, double length) {
     auto &work = *qo.prepared;
     auto *table = cachedEigenRates(work, length);
-    double lk = 1.0, loglk = 0;
+    SiteProduct value;
     auto *product = work.products.data();
-    for (int64_t offset : work.rateOffsets) {
+    for (int64_t i = 0; i < nPos; ++i, product += nCodeSize) {
+        const auto offset = work.rateOffsets[i];
+        if (offset < 0) continue;
         const numeric_t term = operations.vector_multiply_sum(product, table + offset, 20);
-        product += nCodeSize;
         if (!(term > 0)) {
             // Preserve the detailed numerical diagnostics of the general path.
             return pairLogLk(*qo.pair1, *qo.pair2, length, nullptr);
         }
-        lk *= term;
-        while (lk < Constants::LkUnderflow) {
-            lk *= Constants::LkUnderflowInv;
-            loglk -= Constants::LogLkUnderflow;
-        }
-        while (lk > Constants::LkUnderflowInv) {
-            lk *= Constants::LkUnderflow;
-            loglk += Constants::LogLkUnderflow;
-        }
+        value.multiply(i, term);
     }
     debug().nLkCompute++;
-    return loglk + deterministic_log(lk);
+    return value.logLikelihood();
 }
 
 AbsNeighbourJoining(double)::pairNegLogLk(double x, QuartetOpt &qo) {
@@ -3963,9 +3957,19 @@ AbsNeighbourJoining(void)::scanDistance(int64_t nActive, Besthit &hit, const Sca
     if (hit.j < nSeqs) {
         for (const auto &s : scan.sites) {
             const int c = p.codes[s.pos];
-            if (c == NOCODE) continue;
-            total += s.weight;
-            sum += double(s.weight) * s.scores[c];
+            // Leaves have binary coverage. A gap contributes zero to
+            // both sums, with a valid index even when NOCODE is 127.
+            const double weight = double(s.weight) * (c != NOCODE);
+            total += weight;
+            sum += weight * s.scores[std::min(c, MAXCODES - 1)];
+        }
+    } else if (p.nVectors == nPos) {
+        // Dense partners need no packed-offset walk, including on sparse rows.
+        for (const auto &s : scan.sites) {
+            const double weight = s.weight * p.weights[s.pos];
+            total += weight;
+            sum += weight * operations.vector_multiply3_sum(s.freq, p.vectors + s.pos * nCodeSize,
+                                                            distanceMatrix.eigenval, 20);
         }
     } else {
         int64_t j = 0, pos = 0;
@@ -4677,7 +4681,7 @@ AbsNeighbourJoining(void)::getBestFromTopHits(int64_t iNode, int64_t nActive, To
     // Only changed ancestors and stale partners need a full scan of the alignment.
     // Gate on that work, not the many cheap criterion-only updates.
 #if USE_CUDA
-    if (!gpu || updates < 64 || !batchCandidates(candidates, nActive, true))
+    if (!gpu || updates < 32 || !batchCandidates(candidates, nActive, true))
 #endif
     {
         auto score = [&](Besthit &bh) {
@@ -4750,7 +4754,7 @@ AbsNeighbourJoining(void)::topHitJoin(int64_t newnode, int64_t nActive, TopHits 
     // No partner is the new node, so its out-distance update cannot change
     // the stale-partner set recorded when the device query was submitted.
 #if USE_CUDA
-    if (gpu && !gpu->rows.empty()) finishCandidates(uniqueList, nActive, false);
+    if (gpu && gpu->outCount >= 0) finishCandidates(uniqueList, nActive, false);
     else
 #endif
     scoreBestHits(nActive, uniqueList);
@@ -5310,7 +5314,7 @@ AbsNeighbourJoining(void)::scoreBestHits(int64_t nActive, std::vector<Besthit> &
         }
     };
 #if USE_CUDA
-    if (gpu && !row && out.size() >= 64 && batchCandidates(out, nActive, false)) return;
+    if (gpu && !row && out.size() >= 32 && batchCandidates(out, nActive, false)) return;
 #endif
     if (!row && !out.empty()) prepareScan(out.front().i, out.size(), scan);
     if (outprofile.codeDistDirty && !omp_get_level()) {
@@ -6623,6 +6627,10 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
     // Each step and its possible rollback change at most two averages each.
     std::vector<Average> edits(cacheSize + 4 * options.maxSPRLength);
     auto id = [&](int64_t ref) { return ref < 0 ? nodeID[-ref - 1] : edits[ref].id; };
+    // Rejected SPR chains often restore an average constructed earlier in
+    // this same batch. Reuse its immutable inputs and any materialized data.
+    // The full ID and owner must still match when a slot is reused at commit.
+    std::vector<size_t> pendingEdit(2 * edits.size());
     int64_t used = 0;
     auto defer = [&](int64_t node) {
         if (node == root) {
@@ -6634,6 +6642,12 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
             version[node] = -node - 1;
             return;
         }
+        auto &prior = pendingEdit[key % pendingEdit.size()];
+        if (prior < size_t(used) && edits[prior].id == key && edits[prior].node == node) {
+            version[node] = prior;
+            return;
+        }
+        prior = used;
         Average &edit = edits[used];
         edit.node = node;
         edit.left = a;

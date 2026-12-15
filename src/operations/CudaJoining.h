@@ -30,8 +30,10 @@ namespace veryfasttree {
         const CudaDistance *seeds(const int *nodes, int count);
         // The pinned ID and answer buffers belong to one outstanding query.
         void submit(const int *left, int rows, const int *right, int cols, bool leaves = false);
+        void submitCandidates(int node, int expired);
         const CudaDistance *collect();
         const CudaDistance *pairs(const int *left, int rows, const int *right, int cols, bool leaves = false);
         std::vector<int> rows, cols, colIndex;
+        int outCount = -1; // prefix length of a queued candidate row, -1 if scored on host
     };
 }
