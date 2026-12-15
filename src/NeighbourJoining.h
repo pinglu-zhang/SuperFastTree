@@ -370,6 +370,8 @@ namespace veryfasttree {
         void fetchCollar(const std::vector<ibool> &traversal);
         void publishCollar();
         bool cudaRecomputeML();
+        void runCudaCuts(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal, bool ml,
+                         std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta);
         bool cudaWaves(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal, bool ml,
                        std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta);
         void finishCudaHit(Besthit &hit, const CudaDistance &distance, int64_t active);
@@ -599,6 +601,8 @@ namespace veryfasttree {
         void prepareScan(int64_t node, int64_t count, ScanRow &scan);
         void scanDistance(int64_t nActive, Besthit &hit, const ScanRow &scan);
 
+        void scanFour(int64_t nActive, Besthit *const hits[4], const ScanRow &scan);
+        void finishScan(int64_t nActive, Besthit &hit, double sum, double total);
         void prepareOutDistances(int64_t queries);
 
         int64_t packedOffset(const Profile &profile, int64_t begin) const;
@@ -806,7 +810,8 @@ namespace veryfasttree {
         void finishLeafHit(int64_t seed, int64_t other, double top, int64_t used, Besthit &hit);
         void scoreLeaf(int64_t seed, int64_t other, const std::vector<LeafSite> &sites, Besthit &hit);
         void scanLeafTile(int64_t seed, int64_t first, const char *tile,
-                          const std::vector<LeafSite> &sites, Besthit hits[]);
+                          const std::vector<LeafSite> &sites, Besthit hits[],
+                          const Besthit *targets = nullptr, int64_t limit = 0);
 
         /* Before we do any joins -- sets tophits and visible
            NJ may be modified by setting out-distances
@@ -965,8 +970,13 @@ namespace veryfasttree {
                                 const std::function<void()> &showlog);
 
         bool insideSPR(int64_t move, int64_t cut);
+        struct SPRWorkspace {
+            std::vector<uint64_t> nodeID, upID;
+            std::vector<int64_t> version, slot, changed;
+        };
         void balancedSPR(int64_t iRound, int64_t nRounds, const std::vector<int64_t> &order,
-                         std::unique_ptr<Profile> upProfiles[], int64_t cut, std::vector<ibool> &finished);
+                         std::unique_ptr<Profile> upProfiles[], int64_t cut, std::vector<ibool> &finished,
+                         SPRWorkspace &work);
         void serialSPR(int64_t iRound, int64_t nRounds, const std::vector<int64_t> &order,
                        std::unique_ptr<Profile> upProfiles[], int64_t cut, std::vector<ibool> &finished);
 

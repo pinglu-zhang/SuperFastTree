@@ -104,7 +104,7 @@ bool CudaMinimum::fits(int n, int l) {
     // A growing ancestor bank temporarily owns both allocations. At most
     // one ancestor slot per internal node, plus the downward tree and codes.
     const size_t bytes = size_t(n) * l * (3 * sizeof(CudaSite) + 1);
-    return bytes <= std::min<size_t>(available * 3 / 4, 22ULL << 30);
+    return bytes <= available * 3 / 4;
 }
 
 CudaMinimum::CudaMinimum(int n, int l, const CudaDistanceMatrix &matrix,

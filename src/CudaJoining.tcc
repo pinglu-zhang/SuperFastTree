@@ -24,7 +24,7 @@ AbsNeighbourJoining(bool)::batchCandidates(std::vector<Besthit> &hits, int64_t a
 
 AbsNeighbourJoining(bool)::queueCandidates(const std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
     gpu->outCount = -1;
-    if (hits.size() < 32) return false;
+    if (hits.size() < 12) return false;
     const auto needsDistance = [&](const Besthit &h) {
         return changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0;
     };
@@ -38,7 +38,7 @@ AbsNeighbourJoining(bool)::queueCandidates(const std::vector<Besthit> &hits, int
     const int expired = ids.size();
     for (const auto &h : hits)
         if (needsDistance(h)) ids.push_back(h.j);
-    if (ids.size() < 32) return false;
+    if (ids.size() < 12) return false;
     gpu->outCount = expired;
     gpu->submitCandidates(hits.front().i, expired);
     return true;
@@ -58,10 +58,8 @@ AbsNeighbourJoining(void)::finishCandidates(std::vector<Besthit> &hits, int64_t 
 AbsNeighbourJoining(void)::refreshDistances(int64_t node, int64_t active, std::vector<Besthit> &all) {
     auto &ids = gpu->cols;
     ids.clear();
-    for (int j = 0; j < maxnode; ++j) {
+    for (int j = 0; j < maxnode; ++j)
         if (parent[j] < 0) ids.push_back(j);
-        else all[j] = {-1, -1, 0, (numeric_t) 1e20, (numeric_t) 1e20};
-    }
     const int rows[] = {-1, int(node)};
     const auto *distances = gpu->pairs(rows, 2, ids.data(), ids.size());
     for (int j : ids) {
@@ -69,9 +67,12 @@ AbsNeighbourJoining(void)::refreshDistances(int64_t node, int64_t active, std::v
         if (nOutDistActive[j] == active) continue;
         finishCudaOut(j, d, active);
     }
-    for (int j : ids) {
-        all[j].i = node;
-        all[j].j = j;
-        finishCudaHit(all[j], *distances++, active);
+    // Only the active prefix participates in the subsequent top-k
+    // selection. Preserve node order and a sentinel tail for short lists.
+    all.resize(active);
+    for (int i = 0; i < active; ++i) {
+        all[i].i = node;
+        all[i].j = ids[i];
+        finishCudaHit(all[i], *distances++, active);
     }
 }

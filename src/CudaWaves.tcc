@@ -85,7 +85,7 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
             if (active < minWidth) return false;
         }
     } else {
-        if (!distanceMatrix || options.bionj) return false;
+        if (!distanceMatrix || options.bionj || options.threads >= 8) return false;
         // ME scores just six distances per quartet and transfers both
         // directions of the dense tree. Thin or pruned rounds favor SIMD.
         if (cuts.size() < 128 || std::count(traversal.begin(), traversal.end(), ibool(true)) * 4 > nSeqs)
@@ -93,6 +93,94 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         if (!CudaMinimum::fits(nSeqs, nPos)) return false;
     }
 
+    // Whole subtrees are independent up to the frozen cut. Give long
+    // dependency chains to host workers and leave the wider, shorter
+    // batches on the device. Sparse passes keep their resident profiles.
+    if (!ml || options.threads < 4 ||
+        (nni && std::count(traversal.begin(), traversal.end(), ibool(true)) * 2 > nSeqs)) {
+        runCudaCuts(cuts, traversal, ml, stats, done, changes, maxDelta);
+        if (ml) fetchCollar(traversal);
+        return true;
+    }
+
+    // The planner already orders cuts by descending work. Collect all
+    // profiles under each selected cut, including pruned siblings that
+    // might be visited later after a swap. The boundary is read-only.
+    cudaTree();
+    std::vector<int> owned, missing;
+    std::vector<ibool> seen(maxnode);
+    const int workers = options.threads - 1;
+    // Keep the majority of the wide work on the device at 16 threads.
+    const int64_t target = nSeqs * workers / (workers + 24);
+    int count = 0;
+    while (count + 1 < int(cuts.size()) && int64_t(owned.size()) < target) {
+        const int cut = cuts[count++];
+        const size_t first = owned.size();
+        auto append = [&](int node) {
+            for (int j = 0; j < child[node].nChild; ++j) {
+                const int v = child[node].child[j];
+                if (v >= nSeqs) owned.push_back(v);
+            }
+        };
+        append(cut);
+        for (size_t j = first; j < owned.size(); ++j) append(owned[j]);
+        for (int p = parent[cut]; p >= 0 && !seen[p]; p = parent[p]) {
+            seen[p] = true;
+            for (int j = 0; j < child[p].nChild; ++j) {
+                const int v = child[p].child[j];
+                if (v >= nSeqs && staleML[v]) missing.push_back(v);
+            }
+        }
+    }
+    for (int v : owned) if (staleML[v]) missing.push_back(v);
+    transferML(missing, false);
+    std::vector<int64_t> deviceCuts(cuts.begin() + count, cuts.end());
+    int64_t hostDone = 0, hostChanges = 0;
+    double hostMax = 0;
+    #pragma omp parallel
+    {
+        // No barrier after master. Each worker owns a private ancestor
+        // cache and writes only descendants of its current cut.
+        #pragma omp master
+        { runCudaCuts(deviceCuts, traversal, true, stats, done, changes, maxDelta); }
+        std::vector<std::unique_ptr<Profile>> up(maxnodes);
+        int64_t completed = 0, pending = 0, swaps = 0;
+        double gain = 0;
+        #pragma omp for schedule(dynamic, 1)
+        for (int s = 0; s < count; ++s) {
+            const int cut = cuts[s];
+            for (int j = 0; j < child[cut].nChild; ++j) {
+                const int below = child[cut].child[j];
+                if (nni) {
+                    for (int k = 0; k < child[below].nChild; ++k) {
+                        traverseNNI(completed, 0, 0, swaps, true, *stats, gain, child[below].child[k],
+                                    up.data(), traversal, []{});
+                    }
+                } else {
+                    traverseOptimizeAllBranchLengths(completed, pending, below, up.data(), traversal);
+                }
+            }
+            for (int p = cut; p >= 0; p = parent[p]) up[p].reset();
+        }
+        #pragma omp critical
+        {
+            hostDone += completed + pending;
+            hostChanges += swaps;
+            hostMax = std::max(hostMax, gain);
+        }
+    }
+    done += hostDone;
+    changes += hostChanges;
+    maxDelta = std::max(maxDelta, hostMax);
+    transferML(owned, true);
+    fetchCollar(traversal);
+    return true;
+}
+
+AbsNeighbourJoining(void)::runCudaCuts(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal,
+                                        bool ml, std::vector<NNIStats> *stats, int64_t &done,
+                                        int64_t &changes, double &maxDelta) {
+    const bool nni = stats != nullptr;
     struct Cursor {
         int cut, next, branch, current;
         explicit Cursor(int c) : cut(c), next(0), branch(-1), current(-1) {}
@@ -128,6 +216,7 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     };
     std::vector<int> work, rising, refresh, ancestors;
     std::vector<int> level(maxnode);
+    std::vector<std::vector<int>> levels;
     auto rebuild = [&](const std::vector<int> &nodes) {
         int j = 0;
         for (int node : nodes) {
@@ -209,14 +298,17 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
             if (ml) search->reserveUp(capacity);
             else minimum->reserveUp(capacity);
         }
-        std::vector<std::vector<int>> levels;
+        // Depth buckets are short lived, their backing storage is reusable.
+        int depthCount = 0;
         for (int p : ancestors) {
             int depth = level[parent[p]];
             if (depth == int(levels.size())) levels.emplace_back();
             levels[depth].push_back(p);
             level[p] = depth + 1;
+            depthCount = std::max(depthCount, depth + 1);
         }
-        for (auto &batch : levels) {
+        for (int d = 0; d < depthCount; ++d) {
+            auto &batch = levels[d];
             int j = 0;
             for (int node : batch) {
                 int64_t ids[4];
@@ -234,6 +326,7 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
                 }
             }
             if (j) prepare(j);
+            batch.clear();
         }
 
         const int count = work.size();
@@ -316,9 +409,6 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         rebuild(work);
         rebuild(refresh);
     }
-    if (ml) {
-        search->wait();
-        fetchCollar(traversal);
-    } else transferMinimum(*minimum, false);
-    return true;
+    if (ml) search->wait();
+    else transferMinimum(*minimum, false);
 }

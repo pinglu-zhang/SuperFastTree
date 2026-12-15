@@ -128,7 +128,10 @@ struct Layout {
         const size_t budget = std::max(perSite, std::min(limit, available * 3 / 4) / sizeof(double));
         resident = std::min<size_t>(n, budget / (size_t(l) * 20));
         tile = std::min<size_t>(l, budget / perSite);
-        batch = std::min<size_t>(cats, budget / (tile * perSite));
+        // Reuse the downward bank for rate sweeps. Extra free memory need
+        // not inflate the allocation once the complete tree fits.
+        const size_t bank = std::max(size_t(resident) * l * 20, tile * perSite);
+        batch = std::min<size_t>(cats, bank / (tile * perSite));
         doubles = std::max(size_t(resident) * l * 20, size_t(batch) * tile * perSite);
     }
 };

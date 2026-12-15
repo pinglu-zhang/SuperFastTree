@@ -47,12 +47,33 @@ int main() {
             for (double &x : s.freq) x *= scale;
         } else std::copy_n(matrix.freq[0], 20, s.freq);
     };
+    // Compare the symmetric triangle path to a rectangular scan with
+    // independent index arrays. Keep the asymmetric tests below.
+    {
+        auto sym = matrix;
+        for (int i = 0; i < 20; ++i)
+            for (int j = 0; j < i; ++j) sym.distance[i][j] = sym.distance[j][i];
+        CudaJoining triangle(n, sites, m, sym, leaves);
+        auto targets = active;
+        for (int i = 0; i < 20; ++i) {
+            triangle.join(n + i, 2 * i, 2 * i + 1, .5, n - i - 1, false);
+            targets[i] = n + i;
+        }
+        std::copy(active.begin() + 40, active.end(), targets.begin() + 20);
+        const auto rows = targets;
+        const auto *full = triangle.pairs(rows.data(), m, targets.data(), 2 * m);
+        const std::vector<CudaDistance> expected(full, full + 2 * m * m);
+        const auto *half = triangle.pairs(targets.data(), m, targets.data(), 2 * m);
+        if (std::memcmp(half, expected.data(), expected.size() * sizeof(*half))) return 1;
+    }
     CudaJoining engine(n, sites, m, matrix, leaves);
     // A close-neighbor transfer must not overwrite the remaining seed rows.
     const int seeds = CudaJoining::seedBatch;
     std::vector<int> rows(active.rbegin(), active.rbegin() + seeds);
     const auto *batch = engine.seeds(rows.data(), seeds);
-    const auto *close = engine.pairs(rows.data(), seeds, active.data(), 2 * m, true);
+    // Exercise the final partial block of query rows as well.
+    const int nrClose = seeds - 1;
+    const auto *close = engine.pairs(rows.data(), nrClose, active.data(), 2 * m, true);
     for (int r = 0; r < seeds; ++r) {
         for (int c = 0; c < n; ++c) {
             CudaDistance expected{};
@@ -63,7 +84,7 @@ int main() {
                 ++expected.weight;
             }
             if (std::memcmp(&expected, batch + r * n + c, sizeof(expected)) ||
-                (c < 2 * m && std::memcmp(&expected, close + r * 2 * m + c, sizeof(expected)))) {
+                (r < nrClose && c < 2 * m && std::memcmp(&expected, close + r * 2 * m + c, sizeof(expected)))) {
                 std::cerr << "Leaf distance mismatch at row " << r << ", column " << c << '\n';
                 return 1;
             }
@@ -114,6 +135,16 @@ int main() {
             }
             if (s.weight <= 0) s.weight = 1e-20;
             normalize(s);
+        }
+        if (reset) {
+            const auto *profile = engine.resetProfile();
+            for (int i = 0; i < sites; ++i) {
+                if (std::memcmp(&out[i].weight, &profile[i].weight, sizeof(double)) ||
+                    std::memcmp(out[i].freq, profile[i].freq, 20 * sizeof(double))) {
+                    std::cerr << "Reset profile mismatch at join " << step << ", site " << i << '\n';
+                    return 1;
+                }
+            }
         }
         // Queue several joins without a readback. Compare both kernel shapes,
         // including non-multiple-of-warp tails and the two-row refresh.

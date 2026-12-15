@@ -26,6 +26,7 @@ namespace veryfasttree {
                     const std::vector<const char *> &codes);
         ~CudaJoining();
         void join(int node, int a, int b, double lambda, int active, bool reset);
+        const CudaSite *resetProfile();
         enum { seedBatch = 16 };
         const CudaDistance *seeds(const int *nodes, int count);
         // The pinned ID and answer buffers belong to one outstanding query.
