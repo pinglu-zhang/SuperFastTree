@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DeterministicMath.h"
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -25,7 +26,28 @@ struct Plan {
 };
 
 constexpr int group = 64; // independently reduced patterns
-constexpr double logScale = 256 * 0.69314718055994530942;
+// Keep each category's largest partial in [2^-128,1]. Even a four-way
+// junction then has headroom for products of discordant conditionals.
+// A shared exponent during propagation can erase an entire category
+// before a complementary subtree makes it the dominant one.
+constexpr int scaleBits = 128;
+constexpr double logScale = scaleBits * 0.69314718055994530942;
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline int shifts(double largest) {
+    return (1022-int(math_detail::bits(largest)>>52))/scaleBits;
+}
+
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline double scale(int steps) {
+    // Only exact powers of two. At a gap of eight steps even a unit
+    // partial is negligible relative to the least scaled product.
+    int exponent = 1023 + steps*scaleBits;
+    return exponent>0 ? math_detail::value(uint64_t(exponent)<<52) : 0.;
+}
 template<int S> struct Matrix { double a[4][S][S]; };
 
 template<int S> struct Model {

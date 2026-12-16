@@ -115,10 +115,55 @@ template<int S> void check() {
     }
 }
 
+// The preferred categories in two opposing subtrees differ by 4096
+// powers of two. Each category contributes equally once they meet.
+// A single shared exponent yields zero on every category at the root.
+void opposingRates() {
+    constexpr int n=67;
+    std::vector<std::vector<unsigned char>> code(3,std::vector<unsigned char>(n,127));
+    std::fill(code[0].begin(),code[0].end(),0);
+    std::fill(code[1].begin(),code[1].end(),1);
+    std::vector<int> weights(n,1);
+    Device<4> device(code,weights);
+    Model<4> m={};
+    std::vector<Matrix<4>> p(2), qp(2);
+    for (int i=0; i<4; ++i) {
+        m.pi[i]=.25;
+        m.rate[i]=i+1.;
+        m.q[i][i]=-1.;
+        for (int c=0; c<4; ++c) {
+            p[0].a[c][i][0]=c<2 ? .25 : .5;
+            p[0].a[c][i][1]=c<2 ? .5 : .25;
+            p[0].a[c][i][2]=.25;
+            p[1].a[c][i][i]=1.;
+        }
+    }
+    Plan plan;
+    int a=plan.add(-1,-1,0,0), b=plan.add(-1,-1,0,1);
+    int missing=plan.add(-1,-1,0,2);
+    for (int j=0; j<12; ++j) {
+        a=plan.add(a,a,1);
+        b=plan.add(b,b,1);
+    }
+    plan.scores.push_back({a,b,missing,-1});
+    plan.scores.push_back({a,b,missing,missing});
+    plan.gradients.push_back({a,b,missing,1,-1});
+    double sums[8]={}, delta[n];
+    device.evaluate(plan,m,p,qp,1,n,1,sums,delta);
+    for (double d : delta) same(d,0.);
+    for (int j : {0,1}) {
+        int width=j ? 3 : 64;
+        if (std::abs(sums[4*j]/width+12288*std::log(2.))>1e-10)
+            throw std::runtime_error("lost rate category");
+        same(sums[4*j+2],-2.5*width);
+    }
+}
+
 int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
     check<4>();
     check<20>();
+    opposingRates();
     std::cout << "Gamma4 CUDA, scalar and cached likelihoods agree\n";
 }

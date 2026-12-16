@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <numeric>
+#include <queue>
 #include <ostream>
 #include <unordered_map>
 
@@ -35,6 +36,17 @@ double lowerGamma(double a, double x) {
 
 int GammaTree::fullWalkLimit(int states) {
     return int(std::cbrt(4e9/(states*states)));
+}
+
+// Budget a single 64-pattern directional tile and the two full
+// per-pattern NNI contrasts retained for resampling. Use the column
+// count as an upper bound before pattern compression. The limits are
+// independent of the selected device, free memory and worker count.
+bool GammaTree::fits(int tips, int sites, int states) {
+    const double messages = 3.0*(tips-2)*(4*states+4)*g4::group;
+    const double contrasts = 2.0*(tips-3)*sites;
+    return messages*sizeof(double) <= (size_t(4)<<30) &&
+           contrasts*sizeof(double) <= (size_t(2)<<30);
 }
 
 void gammaMeans(double a, double rates[4]) {
@@ -192,24 +204,10 @@ double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objec
 
 template<int S> struct Message {
     alignas(64) double v[4][S][lanes];
-    int exponent[lanes];
+    int exponent[4][lanes];
 
-    void normalize() {
-        // The power of two must be common to *all* four classes at a site.
-        double hi[lanes] = {};
-        for (auto &cat : v)
-            for (auto &state : cat)
-                for (int j = 0; j < lanes; ++j) hi[j] = std::max(hi[j], state[j]);
-        for (int j = 0; j < lanes; ++j) {
-            if (hi[j] < std::ldexp(1.0,-256)) {
-                ++exponent[j];
-                for (auto &cat : v)
-                    for (auto &state : cat) state[j] *= std::ldexp(1.0,256);
-            }
-        }
-    }
     void tip(const unsigned char *row, const Matrix<S> &p) {
-        std::fill_n(exponent, lanes, 0);
+        for (auto &e : exponent) std::fill_n(e, lanes, 0);
         for (int c = 0; c < 4; ++c)
             for (int i = 0; i < S; ++i)
                 for (int j = 0; j < lanes; ++j)
@@ -218,8 +216,6 @@ template<int S> struct Message {
     // Evaluate P(t) (A .* B) for eight patterns. Each lane is a separate
     // pattern, so changing SIMD width cannot reassociate a state sum.
     void send(const Message &a, const Message *b, const Matrix<S> &p) {
-        for (int j = 0; j < lanes; ++j)
-            exponent[j] = a.exponent[j] + (b ? b->exponent[j] : 0);
         for (int c = 0; c < 4; ++c) {
             alignas(64) double product[S][lanes];
             for (int k = 0; k < S; ++k)
@@ -233,8 +229,16 @@ template<int S> struct Message {
                 }
                 std::copy_n(y, lanes, v[c][i]);
             }
+            double hi[lanes]={};
+            for (int i=0; i<S; ++i)
+                for (int j=0; j<lanes; ++j) hi[j]=std::max(hi[j],v[c][i][j]);
+            for (int j=0; j<lanes; ++j) {
+                int e=shifts(hi[j]);
+                exponent[c][j]=a.exponent[c][j]+(b ? b->exponent[c][j] : 0)+e;
+                if (e)
+                    for (int i=0; i<S; ++i) v[c][i][j]*=scale(e);
+            }
         }
-        normalize();
     }
 };
 
@@ -355,16 +359,31 @@ template<int S> class Search {
         return plan;
     }
 
+    struct Mixture {
+        int common[lanes];
+        double weight[4][lanes];
+        Mixture(const M &a, const M &b, const M &c, const M *d=nullptr) {
+            for (int j=0; j<lanes; ++j) {
+                int exp[4];
+                for (int r=0; r<4; ++r)
+                    exp[r]=a.exponent[r][j]+b.exponent[r][j]+c.exponent[r][j]+
+                           (d ? d->exponent[r][j] : 0);
+                common[j]=*std::min_element(exp,exp+4);
+                for (int r=0; r<4; ++r) weight[r][j]=scale(common[j]-exp[r]);
+            }
+        }
+    };
+
     void scores(const M &a, const M &b, const M &c, const M *d, double *out) const {
+        Mixture mix(a,b,c,d);
         alignas(64) double sum[lanes] = {};
         for (int r=0; r<4; ++r)
             for (int i=0; i<S; ++i)
                 for (int j=0; j<lanes; ++j)
                     sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
-                              (d ? d->v[r][i][j] : 1);
+                              (d ? d->v[r][i][j] : 1)*mix.weight[r][j];
         for (int j=0; j<lanes; ++j)
-            out[j] = deterministic_log(0.25*sum[j]) - logScale*
-                (a.exponent[j]+b.exponent[j]+c.exponent[j]+(d ? d->exponent[j] : 0));
+            out[j] = deterministic_log(0.25*sum[j]) - logScale*mix.common[j];
     }
 
     struct Messages {
@@ -375,6 +394,7 @@ template<int S> class Search {
 
     void gradient(const Derivative &op, Messages m, int p, double *out, double *shape) const {
         const M &a=m[op.a], &b=m[op.b], &d=m[op.c];
+        Mixture mix(a,b,d);
         alignas(64) double den[lanes]={}, num[lanes]={}, da[lanes]={};
         const unsigned char *code = op.tip < 0 ? nullptr : patterns.code[op.tip].data()+p;
         for (int c=0; c<4; ++c) {
@@ -392,13 +412,13 @@ template<int S> class Search {
                 }
                 for (int j=0; j<lanes; ++j) {
                     const double rest = kernel.pi[i]*b.v[c][i][j]*d.v[c][i][j];
-                    den[j] += a.v[c][i][j]*rest;
+                    den[j] += a.v[c][i][j]*rest*mix.weight[c][j];
                     g[j] += change[j]*rest;
                 }
             }
             for (int j=0; j<lanes; ++j) {
-                num[j] += rates[c]*g[j];
-                da[j] += dr[c]*g[j];
+                num[j] += rates[c]*g[j]*mix.weight[c][j];
+                da[j] += dr[c]*g[j]*mix.weight[c][j];
             }
         }
         for (int j=0; j<lanes; ++j) {
@@ -647,86 +667,119 @@ template<int S> class Search {
         return out;
     }
 
-    // Rank departure directions by their current NNI barrier. On small
-    // trees walk every surviving internal vertex for every directed cut.
-    // On larger trees thin the cuts, never a prefix of a breadth-first queue.
+    // Number of tips reached through each end of an edge. Rooting is
+    // incidental: both directions are used when scheduling regrafts.
+    std::vector<int> componentSizes() const {
+        std::vector<int> mass(tree.mate.size());
+        for (auto it=tree.order.rbegin(); it!=tree.order.rend(); ++it) {
+            int i=*it;
+            int size=i/3<tree.tips ? 1 : mass[next(i)]+mass[prev(i)];
+            mass[tree.mate[i]]=size;
+            mass[i]=tree.tips-size;
+        }
+        return mass;
+    }
+
     std::vector<Move> screen(const Vec &nni, int radius, int stride, int sweep) {
         struct Visit { int q, in, parent, depth; };
-        std::vector<int> cuts;
-        int n=tree.tips;
-        for (int i=3*n; i<int(tree.mate.size()); ++i) cuts.push_back(i);
-        auto barrier = [&](int q) {
-            double gain=-std::numeric_limits<double>::infinity();
-            for (int a : {next(q),prev(q)}) if (tree.mate[a]/3>=n) {
-                int k=matrixId[a];
-                gain=std::max(gain,std::max(nni[2*k],nni[2*k+1]));
+        struct Front {
+            double distance;
+            int edge, parent;
+            bool operator<(const Front &b) const {
+                return distance!=b.distance ? distance>b.distance : edge>b.edge;
             }
-            return gain;
         };
+        const int n=tree.tips;
+        const bool exhaustive=n<=GammaTree::fullWalkLimit(S);
         const int width=int(std::ceil(std::sqrt(n)));
-        const int budget=std::max(4*width,3*GammaTree::fullWalkLimit(S));
-        if (int(cuts.size())>budget) {
-            std::stable_sort(cuts.begin(),cuts.end(),[&](int a,int b){ return barrier(a)>barrier(b); });
-            // Keep half for weak splits and rotate the rest across sweeps.
-            int keep=budget/2;
-            std::rotate(cuts.begin()+keep,cuts.begin()+keep+
-                        (sweep*keep)%(cuts.size()-keep),cuts.end());
-            cuts.resize(budget);
-        }
-        if (radius<0) radius=n<=budget/3 ? n : int(std::ceil(1.5*std::log2(n)));
-        const int limit=std::max(12,4*width);
+        const int local=int(std::ceil(2*std::log2(n)));
+        const int limit=std::max({12,4*width,n/8});
+        const double barrier=std::log(double(model.sites));
+        auto mass=componentSizes();
+        if (radius<0) radius=n;
         std::vector<Move> candidates;
         auto better=[](const Move &a,const Move &b){ return a.gain>b.gain; };
         Plan plan=pruning();
         std::vector<Visit> visits;
+        std::vector<int> peaks;
+        int walks=0, visited=0, deepest=0;
         auto flush=[&]() {
             if (visits.empty()) return;
             Vec value=evaluate(plan,stride);
-            std::vector<int> order(visits.size());
-            std::iota(order.begin(),order.end(),0);
-            std::stable_sort(order.begin(),order.end(),[&](int a,int b){ return value[a+1]>value[b+1]; });
-            if (int(order.size())>limit) order.resize(limit);
-            for (int k : order) {
+            // A cut/direction is never split across batches. Keep its best
+            // vertex before comparing different walks. Neighboring vertices
+            // on the same path must not consume the whole fitting budget.
+            for (int k=0; k<int(visits.size()); ++k) {
+                if (visits[k].parent<0) peaks.push_back(k);
+                else if (value[k+1]>value[peaks.back()+1]) peaks.back()=k;
+            }
+            for (int k : peaks) {
                 const Visit &v=visits[k];
-                for (int x : {next(v.in),prev(v.in)}) {
-                    std::vector<int> path;
-                    for (int j=k; visits[j].parent>=0; j=visits[j].parent)
-                        path.push_back(tree.mate[visits[j].in]);
-                    std::reverse(path.begin(),path.end());
-                    path.push_back(x);
+                std::vector<int> path;
+                for (int j=k; visits[j].parent>=0; j=visits[j].parent)
+                    path.push_back(tree.mate[visits[j].in]);
+                std::reverse(path.begin(),path.end());
+                auto add=[&](int x) {
                     double half=tree.length[x]/2;
-                    candidates.push_back({v.q,std::move(path),value[k+1],{{tree.length[v.q],half,half}}});
+                    candidates.push_back({v.q,path,value[k+1],{{tree.length[v.q],half,half}}});
+                };
+                // A four-way peak can also lie at the far end of the
+                // incoming edge. Test all incident edges except the cut.
+                if (!path.empty()) add(path.back());
+                for (int x : {next(v.in),prev(v.in)}) {
+                    path.push_back(x);
+                    add(x);
+                    path.pop_back();
                 }
             }
             std::stable_sort(candidates.begin(),candidates.end(),better);
-            if (int(candidates.size())>2*limit) candidates.resize(2*limit);
+            if (int(candidates.size())>3*limit) candidates.resize(3*limit);
+            visited+=int(visits.size());
+            walks+=int(peaks.size());
+            peaks.clear();
             visits.clear();
             plan=pruning();
         };
-        // At the proximal endpoint both exits have identical unsplit
-        // scores. One healed send and one four-way score cover both. The
-        // three positive insertion lengths are fitted on the shortlist.
-        for (int q : cuts) {
+        for (int q=3*n; q<int(tree.mate.size()); ++q) {
+            const bool stem=std::min(mass[q],n-mass[q])>=width;
             for (int a : {next(q),prev(q)}) {
                 if (tree.mate[a]/3<n) continue;
+                int j=2*matrixId[a];
+                bool weak=std::max(nni[j],nni[j+1])>=-barrier;
+                // Rotate by vertex, not by half-edge: a residue class
+                // of half-edge indices would always select the same port.
+                if (!exhaustive && !weak && !stem && (q/3+sweep)%3) continue;
                 int b=a==next(q) ? prev(q) : next(q);
-                int start=int(visits.size());
-                visits.push_back({q,tree.mate[a],-1,1});
-                for (int k=start; k<int(visits.size()); ++k) {
-                    Visit v=visits[k];
-                    int x=tree.mate[v.in], side=next(x);
-                    if (v.parent>=0 && side==visits[v.parent].in) side=prev(x);
-                    int work=plan.add(v.parent<0 ? slot(b) : plan.base+v.parent,
-                                      v.parent<0 ? -1 : slot(side),matrixId[x]);
-                    plan.scores.push_back({work,slot(next(v.in)),slot(prev(v.in)),slot(q)});
-                    if (v.depth<radius)
-                        for (int exit : {next(v.in),prev(v.in)}) if (tree.mate[exit]/3>=n)
-                            visits.push_back({q,tree.mate[exit],k,v.depth+1});
+                int budget=exhaustive ? n : (stem ? std::max(width,local) : local);
+                // Best-first walk by evolutionary distance per descendant.
+                // Cap the mass discount so long stems remain expensive.
+                // An explicit SPR length is still a hard hop bound.
+                std::priority_queue<Front> front;
+                front.push({0.,a,-1});
+                while (budget-- && !front.empty()) {
+                    Front f=front.top();
+                    front.pop();
+                    int x=f.edge, in=tree.mate[x], side=next(x);
+                    if (f.parent>=0 && side==visits[f.parent].in) side=prev(x);
+                    int depth=f.parent<0 ? 1 : visits[f.parent].depth+1;
+                    int k=int(visits.size());
+                    visits.push_back({q,in,f.parent,depth});
+                    deepest=std::max(deepest,depth);
+                    int work=plan.add(f.parent<0 ? slot(b) : plan.base+f.parent,
+                                      f.parent<0 ? -1 : slot(side),matrixId[x]);
+                    plan.scores.push_back({work,slot(next(in)),slot(prev(in)),slot(q)});
+                    if (depth<radius)
+                        for (int exit : {next(in),prev(in)}) if (tree.mate[exit]/3>=n) {
+                            double cost=(tree.length[exit]+1./model.sites)/std::min(width,mass[exit]);
+                            front.push({f.distance+cost,exit,k});
+                        }
                 }
-                if (visits.size()>=2048) flush();
+                if (int(visits.size())>=std::max(2048,4*n)) flush();
             }
         }
         flush();
+        log << "G4 SPR walks " << walks << " visits " << visited
+            << " max depth " << deepest << " candidates " << candidates.size() << std::endl;
         return candidates;
     }
 
@@ -832,7 +885,14 @@ template<int S> class Search {
         std::stable_sort(picks.begin(),picks.end(),[&](int a,int b){return nni[a]>nni[b];});
         int width=int(std::ceil(std::sqrt(tree.tips)));
         int limit=fine ? width : 4*width;
+        if (tree.tips>GammaTree::fullWalkLimit(S) && !fine) {
+            // Include both alternatives independently whenever their
+            // fixed-length likelihood loss is within two log site counts.
+            double floor=-2*std::log(weight(stride));
+            while (limit<int(picks.size()) && nni[picks[limit]]>=floor) ++limit;
+        }
         if (int(picks.size())>limit) picks.resize(limit);
+        log << "G4 five-branch candidates " << picks.size() << std::endl;
         Plan plan=pruning(), original=plan;
         Vec lengths;
         for (int k : picks) {
@@ -840,7 +900,9 @@ template<int S> class Search {
             int h=plan.slots, base=int(tree.order.size()+lengths.size());
             for (int i=0; i<5; ++i) {
                 int e=q[i];
-                lengths.push_back(tree.length[e]);
+                // A collapsed central edge gives the same score on all
+                // three topologies and a vanishing sqrt-length gradient.
+                lengths.push_back(i==4 ? std::max(tree.length[e],1./model.sites) : tree.length[e]);
                 // Orient the derivative at an internal receiving vertex.
                 int tip=tree.mate[e]/3;
                 original.gradients.push_back({slot(e),slot(next(e)),slot(prev(e)),matrixId[e],
@@ -944,13 +1006,17 @@ template<int S> class Search {
 
     bool sweep(double &current, int stride, const Vec &nni, int radius, int number) {
         const int width=int(std::ceil(std::sqrt(tree.tips)));
-        const int screenStride=std::max(stride,thin(std::max(128,8192/width)));
+        // A larger sample on later partitions reduces the chance that
+        // short or sparsely covered moves are missed on every pass.
+        const int target=std::max(256*(number+1),8192/width);
+        const int screenStride=std::max(stride,thin(target));
         auto moves=screen(nni,radius,screenStride,number);
         if (moves.empty()) return false;
         int local=std::max(stride,thin(std::max(1024,65536/width)));
         polish(moves,local,5);
         if (local!=stride) {
-            if (int(moves.size())>2*width) moves.resize(2*width);
+            int keep=std::max(2*width,tree.tips/8);
+            if (int(moves.size())>keep) moves.resize(keep);
             polish(moves,stride,0);
         }
         std::vector<int> batch;
@@ -983,6 +1049,10 @@ template<int S> class Search {
             } else if (changes) {
                 current=fit(3,.01,stride);
                 changes=0;
+                continue;
+            } else if (number<sweeps) {
+                // A quiet partition does not imply that the other cuts
+                // have been visited.
                 continue;
             } else break;
             if (changes>=3) {
@@ -1135,7 +1205,11 @@ public:
             double shape=alpha;
             perturb(t,1);
             double other=fit(2,.01);
-            other=climb(other,1,std::min(4,rounds),1,radius);
+            // Complete a rotation after the quartet fits have changed
+            // which neighboring components can be profitably moved.
+            int passes=n>GammaTree::fullWalkLimit(S) ? std::min(3,sweeps) : 1;
+            other=climb(other,1,std::min(4,rounds),passes,radius);
+            if (passes>1) refineSplits(other,1);
             other=fit(2,.01);
             log << "G4 perturbation " << t+1 << " LogLk " << other << std::endl;
             if (other>current+.001) current=other;

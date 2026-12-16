@@ -149,9 +149,16 @@ AbsFastTreeImpl(void)::run() {
             int64_t sprRemaining = options.spr;
             int64_t MLnniToDo = (options.MLnni != -1) ? options.MLnni :
                                 (int64_t) (0.5 + 2.0 * std::log(unSeq) / std::log(2));
+            // For a short alignment on a very divergent tree, an individual
+            // column can inform more substitutions than there are columns
+            // informing a branch. Keep CAT's finer site-rate grid there.
+            // Decide once on the joining tree, before allocating ME sweeps.
+            const bool gammaSearch = (MLnniToDo > 0 || options.MLlen) && nj.useGammaSearch() &&
+                                     (unSeq <= GammaTree::fullWalkLimit(options.nCodes) ||
+                                      nj.totalLen() <= aln.nPos);
             // When every cut can be visited under Gamma4, spend the SPR
             // budget there. Keep one ME sweep when likelihood cuts are sampled.
-            if (MLnniToDo > 0 && nj.useGammaSearch())
+            if (MLnniToDo > 0 && gammaSearch)
                 sprRemaining = unSeq > GammaTree::fullWalkLimit(options.nCodes) ?
                                std::min<int64_t>(1,sprRemaining) : 0;
             if (options.verbose > 0) {
@@ -228,7 +235,7 @@ AbsFastTreeImpl(void)::run() {
 
             typename decltype(nj)::SplitCount splitcount = {0, 0, 0, 0, 0.0, 0.0};
 
-            if (MLnniToDo > 0 && nj.useGammaSearch()) {
+            if (gammaSearch) {
                 nj.refineGamma(int(MLnniToDo), splitcount);
                 nj.logTree("ML_Gamma", 0, aln.names, unique);
                 nj.branchlengthScale();

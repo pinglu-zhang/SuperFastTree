@@ -328,13 +328,10 @@ AbsNeighbourJoining(double)::totalLen() {
     return total_len;
 }
 
-// Reserve the full directional search for trees where even a dense
-// all-pairs joining scan (sum of m^2) fits the operation count of one
-// four-class pruning pass. Larger trees keep the bounded CAT frontier.
 AbsNeighbourJoining(bool)::useGammaSearch() const {
     return options.gammaLogLk && options.nRateCats > 1 && !options.fastest &&
            !options.diskComputing && !nCons && nSeqs > 3 &&
-           double(nSeqs) * nSeqs / 3 <= 4.0 * options.nCodes * options.nCodes * nPos;
+           GammaTree::fits(nSeqs, nPos, options.nCodes);
 }
 
 AbsNeighbourJoining(void)::refineGamma(int rounds, SplitCount &splits) {

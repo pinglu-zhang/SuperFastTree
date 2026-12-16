@@ -15,6 +15,9 @@ void require(bool ok, const char *what) {
 }
 
 int main() {
+    require(GammaTree::fits(25000,5000,20), "directional tiles");
+    require(!GammaTree::fits(80000,500,20), "bound per-tile memory");
+    require(!GammaTree::fits(20000,20000,4), "bound support storage");
     // For shape one the distribution is exponential, so the interval
     // boundaries and conditional means have a closed form.
     double rates[4];
