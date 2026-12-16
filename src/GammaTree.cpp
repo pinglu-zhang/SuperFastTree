@@ -1,5 +1,9 @@
 #include <limits>
+#include <future>
 #include <omp.h>
+#if defined(__AVX512F__) || defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include "operations/CudaGamma.h"
 #include "operations/DeterministicMath.h"
 #include <boost/align/aligned_allocator.hpp>
@@ -202,16 +206,88 @@ double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objec
     return f;
 }
 
+// A matrix row always accumulates states in ascending order. Block the
+// output rows so one vector load feeds independent multiply/add chains.
+template<int S>
+inline void transform(const double (&a)[S][S], const double (&x)[S][lanes],
+                      double (&out)[S][lanes]) {
+#if defined(__AVX512F__)
+    for (int i=0; i<S; i+=4) {
+        __m512d y0=_mm512_setzero_pd(), y1=y0, y2=y0, y3=y0;
+        for (int k=0; k<S; ++k) {
+            const __m512d v=_mm512_load_pd(x[k]);
+            y0=_mm512_add_pd(y0,_mm512_mul_pd(v,_mm512_set1_pd(a[i][k])));
+            y1=_mm512_add_pd(y1,_mm512_mul_pd(v,_mm512_set1_pd(a[i+1][k])));
+            y2=_mm512_add_pd(y2,_mm512_mul_pd(v,_mm512_set1_pd(a[i+2][k])));
+            y3=_mm512_add_pd(y3,_mm512_mul_pd(v,_mm512_set1_pd(a[i+3][k])));
+        }
+        _mm512_store_pd(out[i],y0);
+        _mm512_store_pd(out[i+1],y1);
+        _mm512_store_pd(out[i+2],y2);
+        _mm512_store_pd(out[i+3],y3);
+    }
+#elif defined(__AVX2__)
+    for (int i=0; i<S; i+=4) {
+        __m256d lo[4]={}, hi[4]={};
+        for (int k=0; k<S; ++k) {
+            const __m256d x0=_mm256_load_pd(x[k]), x1=_mm256_load_pd(x[k]+4);
+            for (int r=0; r<4; ++r) {
+                const __m256d v=_mm256_set1_pd(a[i+r][k]);
+                lo[r]=_mm256_add_pd(lo[r],_mm256_mul_pd(v,x0));
+                hi[r]=_mm256_add_pd(hi[r],_mm256_mul_pd(v,x1));
+            }
+        }
+        for (int r=0; r<4; ++r) {
+            _mm256_store_pd(out[i+r],lo[r]);
+            _mm256_store_pd(out[i+r]+4,hi[r]);
+        }
+    }
+#else
+    for (int i=0; i<S; ++i) {
+        alignas(64) double y[lanes]={};
+        for (int k=0; k<S; ++k) {
+            #pragma omp simd
+            for (int j=0; j<lanes; ++j) y[j]+=a[i][k]*x[k][j];
+        }
+        std::copy_n(y,lanes,out[i]);
+    }
+#endif
+}
+
+// A missing observation contributes one at a tip and zero to its derivative.
+template<int S>
+inline void columns(const unsigned char *code, const double (&p)[S][S],
+                    double missing, double (&out)[S][lanes]) {
+#ifdef __AVX512F__
+    const __m256i index=_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code)));
+    const __mmask8 mask=_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(S),index)));
+    for (int i=0; i<S; ++i)
+        _mm512_store_pd(out[i],_mm512_mask_i32gather_pd(_mm512_set1_pd(missing),mask,index,p[i],8));
+#else
+    for (int i=0; i<S; ++i)
+        for (int j=0; j<lanes; ++j) out[i][j]=code[j]<S ? p[i][code[j]] : missing;
+#endif
+}
+
 template<int S> struct Message {
     alignas(64) double v[4][S][lanes];
     int exponent[4][lanes];
 
+    // Every producer writes all lanes, including the padding of the last
+    // tile. Avoid clearing a multi-gigabyte arena on the allocating thread.
+    Message() {}
+
+    void product(const Message &a, const Message &b) {
+        for (int c=0; c<4; ++c) {
+            for (int j=0; j<lanes; ++j) exponent[c][j]=a.exponent[c][j]+b.exponent[c][j];
+            for (int k=0; k<S; ++k)
+                for (int j=0; j<lanes; ++j) v[c][k][j]=a.v[c][k][j]*b.v[c][k][j];
+        }
+    }
+
     void tip(const unsigned char *row, const Matrix<S> &p) {
         for (auto &e : exponent) std::fill_n(e, lanes, 0);
-        for (int c = 0; c < 4; ++c)
-            for (int i = 0; i < S; ++i)
-                for (int j = 0; j < lanes; ++j)
-                    v[c][i][j] = row[j] < S ? p.a[c][i][row[j]] : 1;
+        for (int c=0; c<4; ++c) columns(row,p.a[c],1.,v[c]);
     }
     // Evaluate P(t) (A .* B) for eight patterns. Each lane is a separate
     // pattern, so changing SIMD width cannot reassociate a state sum.
@@ -221,17 +297,12 @@ template<int S> struct Message {
             for (int k = 0; k < S; ++k)
                 for (int j = 0; j < lanes; ++j)
                     product[k][j] = a.v[c][k][j] * (b ? b->v[c][k][j] : 1);
-            for (int i = 0; i < S; ++i) {
-                alignas(64) double y[lanes] = {};
-                for (int k = 0; k < S; ++k) {
-                    #pragma omp simd
-                    for (int j = 0; j < lanes; ++j) y[j] += p.a[c][i][k] * product[k][j];
-                }
-                std::copy_n(y, lanes, v[c][i]);
-            }
-            double hi[lanes]={};
-            for (int i=0; i<S; ++i)
+            transform(p.a[c],product,v[c]);
+            alignas(64) double hi[lanes]={};
+            for (int i=0; i<S; ++i) {
+                #pragma omp simd simdlen(8)
                 for (int j=0; j<lanes; ++j) hi[j]=std::max(hi[j],v[c][i][j]);
+            }
             for (int j=0; j<lanes; ++j) {
                 int e=shifts(hi[j]);
                 exponent[c][j]=a.exponent[c][j]+(b ? b->exponent[c][j] : 0)+e;
@@ -251,6 +322,140 @@ struct Move {
     std::array<double,3> lengths;
 };
 
+// Factor a local likelihood program at the inputs to the fitted branches.
+// A quartet or SPR junction only needs the product of the two fixed child
+// messages. Share that product across candidates, without rescaling it.
+// The incumbent still uses its three original inputs in the original order.
+Plan factor(const Plan &source, int branches) {
+    Plan plan;
+    plan.matrices=source.matrices;
+    plan.branches=branches;
+    std::vector<int> index(source.slots,-1);
+    const Score root=source.scores.front();
+    for (int i : {root.a,root.b,root.c}) index[i]=plan.base++;
+    std::vector<Send> variable;
+    std::vector<bool> fixed(source.slots);
+    std::unordered_map<uint64_t,int> products;
+    for (Send op : source.sends) {
+        if (op.matrix<plan.matrices) {
+            fixed[op.out]=true;
+            plan.sends.push_back(op);
+            continue;
+        }
+        if (op.a>=0 && fixed[op.a]) {
+            const uint64_t key=(uint64_t(op.a)<<32)|unsigned(op.b);
+            auto entry=products.emplace(key,int(index.size()));
+            if (entry.second) {
+                index.push_back(plan.base++);
+                plan.sends.push_back({entry.first->second,op.a,op.b,-1,-1});
+            }
+            op.a=entry.first->second;
+            op.b=-1;
+        }
+        variable.push_back(op);
+    }
+
+    // Retain only ancestors of a boundary or the incumbent. Pack the
+    // permanent slots first and reuse the remaining workspace on each slab.
+    plan.slots=plan.base;
+    for (auto it=plan.sends.rbegin(); it!=plan.sends.rend(); ++it)
+        if (index[it->out]>=0)
+            for (int i : {it->a,it->b})
+                if (i>=0 && index[i]<0) index[i]=plan.slots++;
+    plan.sends.erase(std::remove_if(plan.sends.begin(),plan.sends.end(),
+                     [&](const Send &op){return index[op.out]<0;}),plan.sends.end());
+    plan.prefix=int(plan.sends.size());
+    for (const Send &op : variable) index[op.out]=plan.slots++;
+    plan.sends.insert(plan.sends.end(),variable.begin(),variable.end());
+    for (Send &op : plan.sends) {
+        op.out=index[op.out];
+        if (op.a>=0) op.a=index[op.a];
+        if (op.b>=0) op.b=index[op.b];
+    }
+    for (const Score &op : source.scores)
+        plan.scores.push_back({index[op.a],index[op.b],index[op.c],-1});
+    for (const Derivative &op : source.gradients)
+        plan.gradients.push_back({index[op.a],index[op.b],index[op.c],op.matrix,op.tip});
+    return plan;
+}
+
+// Stream each likelihood row as soon as its inputs exist. A depth-first
+// traversal keeps short subtrees hot and recycles a slot after its last
+// reader. The externally visible row numbers never change.
+struct CpuProgram {
+    struct Row { int end, index; };
+    std::vector<Send> sends;
+    std::vector<Score> scores;
+    std::vector<Derivative> gradients;
+    std::vector<Row> rows;
+    int slots=0;
+
+    CpuProgram(const Plan &plan, int fixed, bool reuse) {
+        std::vector<int> address(plan.slots,-1), producer(plan.slots), uses(plan.slots);
+        std::vector<int> free, stack;
+        for (int i=0; i<fixed; ++i) address[i]=i;
+        int first=fixed ? plan.prefix : 0;
+        if (fixed && !reuse) {
+            sends.assign(plan.sends.begin(),plan.sends.begin()+first);
+            slots=first-fixed;
+        }
+        for (int i=first; i<int(plan.sends.size()); ++i) {
+            const Send &s=plan.sends[i];
+            producer[s.out]=i;
+            if (s.a>=0) ++uses[s.a];
+            if (s.b>=0) ++uses[s.b];
+        }
+        for (const Score &s : plan.scores) {
+            ++uses[s.a]; ++uses[s.b]; ++uses[s.c];
+            if (s.d>=0) ++uses[s.d];
+        }
+        for (const Derivative &g : plan.gradients) {
+            ++uses[g.a]; ++uses[g.b]; ++uses[g.c];
+        }
+        auto read=[&](int i) {
+            if (i<0) return -1;
+            if (i>=fixed && !--uses[i]) free.push_back(address[i]);
+            return address[i];
+        };
+        auto need=[&](int i) {
+            if (i<0 || address[i]>=0) return;
+            stack.push_back(i);
+            while (!stack.empty()) {
+                const int h=stack.back();
+                Send op=plan.sends[producer[h]];
+                if (op.a>=0 && address[op.a]<0) stack.push_back(op.a);
+                else if (op.b>=0 && address[op.b]<0) stack.push_back(op.b);
+                else {
+                    stack.pop_back();
+                    if (free.empty()) free.push_back(fixed+slots++);
+                    address[h]=op.out=free.back();
+                    free.pop_back();
+                    op.a=read(op.a);
+                    op.b=read(op.b);
+                    sends.push_back(op);
+                }
+            }
+        };
+        auto derivative=[&](int k) {
+            Derivative g=plan.gradients[k];
+            need(g.a); need(g.b); need(g.c);
+            g.a=read(g.a); g.b=read(g.b); g.c=read(g.c);
+            gradients.push_back(g);
+            rows.push_back({int(sends.size()),int(plan.scores.size())+2*k});
+        };
+        int g=0;
+        const int width=plan.branches;
+        for (int k=0; k<int(plan.scores.size()); ++k) {
+            Score s=plan.scores[k];
+            need(s.a); need(s.b); need(s.c); need(s.d);
+            scores.push_back({read(s.a),read(s.b),read(s.c),read(s.d)});
+            rows.push_back({int(sends.size()),k});
+            while (g<k*width) derivative(g++);
+        }
+        while (g<int(plan.gradients.size())) derivative(g++);
+    }
+};
+
 template<int S> class Search {
     using M = Message<S>;
     using P = Matrix<S>;
@@ -262,7 +467,13 @@ template<int S> class Search {
     Model<S> kernel;
     std::vector<P> derivative;
     size_t version = 0, cached = 0;
-    int cachedStride = 0;
+    struct {
+        int stride=0;
+        double alpha=0;
+        std::vector<int> order, mate;
+        Vec length, gain;
+    } lastNNI;
+    int cachedStride = 0, cachedFirst = 0;
     using Storage = std::vector<M,boost::alignment::aligned_allocator<M,64>>;
     Storage cache;
     std::vector<Storage> workers;
@@ -311,7 +522,7 @@ template<int S> class Search {
             }
     }
 
-    void prepare() {
+    void prepare(bool gradients=false) {
         ++version;
         transition.resize(tree.order.size());
         derivative.resize(tree.order.size());
@@ -329,7 +540,7 @@ template<int S> class Search {
             const int i = tree.order[k];
             matrixId[i] = matrixId[tree.mate[i]] = k;
             matrix(transition[k], tree.length[i]);
-            if (i/3 < tree.tips) tipDerivative(k);
+            if (gradients && i/3 < tree.tips) tipDerivative(k);
         }
     }
 
@@ -378,10 +589,12 @@ template<int S> class Search {
         Mixture mix(a,b,c,d);
         alignas(64) double sum[lanes] = {};
         for (int r=0; r<4; ++r)
-            for (int i=0; i<S; ++i)
+            for (int i=0; i<S; ++i) {
+                #pragma omp simd simdlen(8)
                 for (int j=0; j<lanes; ++j)
                     sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
                               (d ? d->v[r][i][j] : 1)*mix.weight[r][j];
+            }
         for (int j=0; j<lanes; ++j)
             out[j] = deterministic_log(0.25*sum[j]) - logScale*mix.common[j];
     }
@@ -398,22 +611,15 @@ template<int S> class Search {
         alignas(64) double den[lanes]={}, num[lanes]={}, da[lanes]={};
         const unsigned char *code = op.tip < 0 ? nullptr : patterns.code[op.tip].data()+p;
         for (int c=0; c<4; ++c) {
-            alignas(64) double g[lanes]={};
+            alignas(64) double g[lanes]={}, change[S][lanes];
+            if (code) columns(code,derivative[op.matrix].a[c],0.,change);
+            else transform(kernel.q,a.v[c],change);
             for (int i=0; i<S; ++i) {
-                alignas(64) double change[lanes]={};
-                if (code) {
-                    const double *row = derivative[op.matrix].a[c][i];
-                    for (int j=0; j<lanes; ++j) change[j] = code[j]<S ? row[code[j]] : 0;
-                } else {
-                    for (int k=0; k<S; ++k) {
-                        #pragma omp simd
-                        for (int j=0; j<lanes; ++j) change[j] += kernel.q[i][k]*a.v[c][k][j];
-                    }
-                }
+                #pragma omp simd simdlen(8)
                 for (int j=0; j<lanes; ++j) {
                     const double rest = kernel.pi[i]*b.v[c][i][j]*d.v[c][i][j];
                     den[j] += a.v[c][i][j]*rest*mix.weight[c][j];
-                    g[j] += change[j]*rest;
+                    g[j] += change[i][j]*rest;
                 }
             }
             for (int j=0; j<lanes; ++j) {
@@ -427,62 +633,70 @@ template<int S> class Search {
         }
     }
 
-    // Reuse the directional prefix when screening and polishing on the
-    // same patterns. Every change in lengths, topology or alpha increments
-    // version. Wide full-data passes stream through one tile per worker.
-    void cpu(const Plan &plan, int stride, int samples, double *partial, double *delta) {
+    // Wide passes stream through one tile per worker. Only a local fit
+    // reserves the larger cache, for its distinct boundary products.
+    void cpu(const Plan &plan, int stride, int samples, double *partial, double *delta,
+             int first=0, int threads=omp_get_max_threads()) {
         const int blocks = (samples+group-1)/group;
         const size_t entries = size_t(plan.base)*((samples+lanes-1)/lanes);
-        const bool keep = entries && entries*sizeof(M) <= (size_t(2)<<30);
-        const bool reuse = keep && cached==version && cachedStride==stride;
+        const size_t budget=size_t(plan.branches ? 16 : 2)<<30;
+        const bool keep = entries && entries*sizeof(M)<=budget;
+        const bool reuse = keep && cached==version && cachedStride==stride && cachedFirst==first;
         if (keep && !reuse) {
-            cache.resize(entries);
+            if (cache.size()<entries) Storage(entries).swap(cache);
             cached = version;
             cachedStride = stride;
+            cachedFirst = first;
         }
-        const int grain = blocks<omp_get_max_threads() ? lanes : group;
+        // Distribute individual tiles when a partial team would dominate
+        // the last group. Fold them into groups in pattern order below.
+        const int grain = blocks%threads && blocks<8*threads ? lanes : group;
         const int tasks = (samples+grain-1)/grain;
         Vec scratch(grain==lanes ? size_t(tasks)*plan.rows() : 0);
-        workers.resize(omp_get_max_threads());
-        #pragma omp parallel if(tasks>1)
+        const CpuProgram program(plan,keep ? plan.base : 0,reuse);
+        workers.resize(threads);
+        #pragma omp parallel if(tasks>1) num_threads(threads)
         {
             Vec local(plan.rows());
             Storage &temp=workers[omp_get_thread_num()];
-            int slots=plan.slots-(keep ? plan.base : 0);
-            if (int(temp.size())<slots) temp.resize(slots);
+            int slots=program.slots;
+            if (int(temp.size())<slots) Storage(slots).swap(temp);
             #pragma omp for schedule(static)
             for (int task=0; task<tasks; ++task) {
                 double *row = (grain==lanes ? scratch.data() : partial) + size_t(task)*plan.rows();
                 for (int pos=task*grain; pos<std::min(samples,(task+1)*grain); pos+=lanes) {
-                    const int p=pos*stride;
+                    const int p=(first+pos)*stride;
                     M *base=keep ? cache.data()+size_t(pos/lanes)*plan.base : nullptr;
                     Messages m{base,temp.data(),keep ? plan.base : 0};
-                    for (int k=reuse ? plan.prefix : 0; k<int(plan.sends.size()); ++k) {
-                        const Send &op=plan.sends[k];
-                        if (op.tip>=0)
-                            m[op.out].tip(patterns.code[op.tip].data()+p,transition[op.matrix]);
-                        else m[op.out].send(m[op.a],op.b<0 ? nullptr : &m[op.b],transition[op.matrix]);
-                    }
                     double root[lanes]={}, value[lanes], da[lanes];
                     std::fill(local.begin(),local.end(),0.);
-                    int k=0;
-                    for (const auto &s : plan.scores) {
-                        scores(m[s.a],m[s.b],m[s.c],s.d<0 ? nullptr : &m[s.d],value);
-                        if (!k) std::copy_n(value,lanes,root);
-                        for (int j=0; j<lanes && pos+j<samples; ++j) {
-                            double v=k ? value[j]-root[j] : value[j];
-                            local[k] += v*patterns.weight[p+j];
-                            if (delta && k) delta[size_t(k-1)*unique+p+j]=v;
+                    int sent=0;
+                    for (const auto &action : program.rows) {
+                        while (sent<action.end) {
+                            const Send &op=program.sends[sent++];
+                            if (op.matrix<0)
+                                m[op.out].product(m[op.a],m[op.b]);
+                            else if (op.tip>=0)
+                                m[op.out].tip(patterns.code[op.tip].data()+p,transition[op.matrix]);
+                            else m[op.out].send(m[op.a],op.b<0 ? nullptr : &m[op.b],transition[op.matrix]);
                         }
-                        ++k;
-                    }
-                    for (const auto &op : plan.gradients) {
-                        gradient(op,m,p,value,da);
-                        for (int j=0; j<lanes && pos+j<samples; ++j) {
-                            local[k] += value[j]*patterns.weight[p+j];
-                            local[k+1] += da[j]*patterns.weight[p+j];
+                        int k=action.index;
+                        if (k<int(program.scores.size())) {
+                            const Score &s=program.scores[k];
+                            scores(m[s.a],m[s.b],m[s.c],s.d<0 ? nullptr : &m[s.d],value);
+                            if (!k) std::copy_n(value,lanes,root);
+                            for (int j=0; j<lanes && pos+j<samples; ++j) {
+                                double v=k ? value[j]-root[j] : value[j];
+                                local[k]+=v*patterns.weight[p+j];
+                                if (delta && k) delta[size_t(k-1)*unique+p+j]=v;
+                            }
+                        } else {
+                            gradient(program.gradients[(k-program.scores.size())/2],m,p,value,da);
+                            for (int j=0; j<lanes && pos+j<samples; ++j) {
+                                local[k]+=value[j]*patterns.weight[p+j];
+                                local[k+1]+=da[j]*patterns.weight[p+j];
+                            }
                         }
-                        k+=2;
                     }
                     for (int j=0; j<plan.rows(); ++j) row[j]+=local[j];
                 }
@@ -504,8 +718,25 @@ template<int S> class Search {
         double *dst = delta ? delta->data() : nullptr;
         Vec partial(size_t(blocks)*plan.rows());
 #if USE_CUDA
-        if (gpu) gpu->evaluate(plan,kernel,transition,derivative,stride,samples,version,partial.data(),dst);
-        else
+        if (gpu) {
+            // Give each backend whole reduction groups. The host owns the
+            // tail, including any partial SIMD tile. Leave short batches
+            // on the device to avoid paying a second scheduling cost.
+            // Weight a device like 48 CPU workers for a dense state sum.
+            // This affects partitioning alone, never the reduction tree.
+            const int workers=omp_get_max_threads()-1;
+            const int host=int(int64_t(blocks)*workers/(workers+48));
+            if (host>=4 && S==20) {
+                const int first=(blocks-host)*group;
+                auto device=std::async(std::launch::async,[&] {
+                    gpu->evaluate(plan,kernel,transition,derivative,stride,first,version,partial.data(),dst);
+                });
+                cpu(plan,stride,samples-first,partial.data()+size_t(blocks-host)*plan.rows(),dst,first,workers);
+                device.get();
+            } else {
+                gpu->evaluate(plan,kernel,transition,derivative,stride,samples,version,partial.data(),dst);
+            }
+        } else
 #endif
             cpu(plan,stride,samples,partial.data(),dst);
         Vec result(plan.rows());
@@ -532,7 +763,7 @@ template<int S> class Search {
                 tree.length[i]=tree.length[tree.mate[i]]=z[k]*z[k];
             }
             alpha=std::exp(z.back());
-            prepare();
+            prepare(true);
         };
         Vec applied;
         auto objective = [&](const Vec &z, Vec &g) {
@@ -558,6 +789,11 @@ template<int S> class Search {
     }
 
     Vec neighbors(Vec *delta=nullptr, int stride=1) {
+        // A failed batch can restore a tree after trials have invalidated
+        // its messages. Reuse fixed-length scores only on full state equality.
+        if (!delta && lastNNI.stride==stride && lastNNI.alpha==alpha &&
+            lastNNI.order==tree.order && lastNNI.mate==tree.mate && lastNNI.length==tree.length)
+            return lastNNI.gain;
         Plan plan=pruning();
         for (int i : tree.order) {
             if (i/3<tree.tips) continue;
@@ -572,6 +808,14 @@ template<int S> class Search {
         for (size_t k=0; k<tree.order.size(); ++k)
             if (tree.order[k]/3>=tree.tips)
                 for (int side=0; side<2; ++side) result[2*k+side]=scores[j++];
+        if (!delta) {
+            lastNNI.stride=stride;
+            lastNNI.alpha=alpha;
+            lastNNI.order=tree.order;
+            lastNNI.mate=tree.mate;
+            lastNNI.length=tree.length;
+            lastNNI.gain=result;
+        }
         return result;
     }
     void interchange(int pick) {
@@ -702,6 +946,11 @@ template<int S> class Search {
         Plan plan=pruning();
         std::vector<Visit> visits;
         std::vector<int> peaks;
+        // On the host a walk releases its slots immediately. Group sampled
+        // walks so one prefix serves many cuts for every tile. Complete
+        // walks keep the original deterministic shortlist boundaries.
+        constexpr int maxVisits=1<<19;
+        const int batch=exhaustive || model.cuda ? std::max(2048,4*n) : maxVisits;
         int walks=0, visited=0, deepest=0;
         auto flush=[&]() {
             if (visits.empty()) return;
@@ -790,7 +1039,7 @@ template<int S> class Search {
                             else front.push({f.distance+cost,exit,k,exit});
                         }
                 }
-                if (int(visits.size())>=std::max(2048,4*n)) flush();
+                if (int(visits.size())>=batch) flush();
             }
         }
         flush();
@@ -835,8 +1084,16 @@ template<int S> class Search {
 
     // Each candidate has an independent objective. Use a shared line
     // search but retain the best point separately for each candidate.
-    Vec localFit(const Plan &plan, int stride, int iterations, int width,
+    Vec localFit(const Plan &source, int stride, int iterations, int width,
                  Vec &lengths, const Vec &bias={}) {
+        // A packed boundary has a different slot layout from pruning().
+        // Give it a private cache generation for the entire line search.
+        Plan packed;
+        if (iterations) {
+            packed=factor(source,width);
+            ++version;
+        }
+        const Plan &plan=iterations ? packed : source;
         const int count=int(lengths.size())/width;
         const int base=int(tree.order.size());
         const double total=weight(stride);
@@ -869,6 +1126,7 @@ template<int S> class Search {
             return -sum/total;
         };
         minimize(x,iterations,0.001/total,x.size(),objective);
+        if (iterations) ++version;
         return best;
     }
 
@@ -941,6 +1199,10 @@ template<int S> class Search {
             // A pilot sample has a nonzero score even at the full-data
             // optimum. Subtract its linear term on the four outer edges
             // to avoid moving those lengths to fit sampling noise.
+            // A restored or score-only state has no derivative table.
+            #pragma omp parallel for schedule(static) if(tree.order.size()>32)
+            for (int k=0; k<int(tree.order.size()); ++k)
+                if (tree.order[k]/3<tree.tips) tipDerivative(k);
             Vec score=evaluate(original,local);
             for (size_t j=0; j<lengths.size(); ++j) bias.push_back(j%5==4 ? 0 : score[1+2*j]);
         }
@@ -1113,15 +1375,21 @@ template<int S> class Search {
         }
         if (!replicates) return result;
         constexpr int block = 32;
-        std::vector<uint32_t> counts(size_t(unique)*block);
+        // Fill consecutive histograms before transposing for SIMD. Random
+        // draws then touch one count per pattern instead of a whole batch.
+        std::vector<uint32_t> counts(size_t(unique)*block), hist(counts.size());
         for (int first = 0; first < replicates; first += block) {
             const int size = std::min(block, replicates - first);
-            std::fill(counts.begin(), counts.end(), 0);
+            std::fill(hist.begin(), hist.end(), 0);
             for (int r = 0; r < size; ++r)
                 for (int t = 0; t < model.sites; ++t) {
                     int col = std::min(model.sites-1, int(knuth_rand()*model.sites));
-                    ++counts[size_t(patterns.id[col])*block+r];
+                    ++hist[size_t(r)*unique+patterns.id[col]];
                 }
+            #pragma omp parallel for schedule(static) if(unique>4096)
+            for (int p=0; p<unique; ++p)
+                for (int r=0; r<block; ++r)
+                    counts[size_t(p)*block+r]=hist[size_t(r)*unique+p];
             Vec draws(split.size()*2*block);
 #if USE_CUDA
             if (gpu) gpu->bootstrap(int(split.size()),first ? nullptr : delta.data(),counts.data(),block,draws.data());

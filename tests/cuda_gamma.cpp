@@ -42,7 +42,7 @@ template<int S> void check() {
                 }
         }
     }
-    Device<S> device(code,weights);
+    Device<S> device(code,weights), factored(code,weights);
     Plan plan;
     for (int i=0; i<3; ++i) plan.add(-1,-1,i,i);
     plan.base=plan.prefix=plan.matrices=3;
@@ -103,6 +103,35 @@ template<int S> void check() {
             for (int k=0; k<7; ++k) oracle[first/group*7+k]+=tile[k];
         }
         for (size_t k=0; k<result.size(); ++k) same(result[k],oracle[k]);
+        // Evaluate the same last send from an unscaled boundary product.
+        // Slot 4 is transient. The root and product occupy slots 0..3.
+        // Change the fitted matrix between calls, retaining that boundary.
+        Plan local;
+        local.slots=6;
+        local.base=4;
+        local.prefix=5;
+        local.matrices=4;
+        local.branches=1;
+        local.sends={{0,-1,-1,0,0},{1,-1,-1,1,1},{2,-1,-1,2,2},
+                     {4,0,-1,3,-1},{3,4,1,-1,-1},{5,3,-1,4,-1}};
+        local.scores={{0,1,2,-1},{5,0,2,-1}};
+        local.gradients={{5,0,2,4,-1}};
+        std::vector<double> packed(3*local.rows());
+        Device<S> direct(code,weights);
+        for (int trial=0; trial<2; ++trial) {
+            auto matrices=p;
+            if (trial) matrices[4]=p[2];
+            direct.evaluate(plan,m,matrices,qp,1,n,1,result.data(),nullptr);
+            factored.evaluate(local,m,matrices,qp,1,n,10+pass,packed.data(),nullptr);
+            for (int h=0; h<3; ++h) {
+                const double *r=result.data()+h*plan.rows();
+                const double *q=packed.data()+h*local.rows();
+                same(q[0],r[0]);
+                same(q[1],r[2]);
+                same(q[2],r[5]);
+                same(q[3],r[6]);
+            }
+        }
         std::vector<uint32_t> counts(n*32);
         std::vector<double> sums(64);
         for (size_t j=0; j<counts.size(); ++j) counts[j]=(j*13)%5;

@@ -10,6 +10,7 @@ namespace g4 {
 
 // An ordered pruning program. Destinations are single-assignment, so
 // independent nodes at a given height can run together on the device.
+// A negative matrix materializes the unscaled input product for a local fit.
 struct Send { int out, a, b, matrix, tip; };
 struct Score { int a, b, c, d; };
 struct Derivative { int a, b, c, matrix, tip; };
@@ -18,6 +19,7 @@ struct Plan {
     std::vector<Score> scores; // first row is the incumbent
     std::vector<Derivative> gradients;
     int slots = 0, prefix = 0, base = 0, matrices = 0;
+    int branches = 0; // variable branches per candidate in a factored local fit
     int rows() const { return int(scores.size() + 2 * gradients.size()); }
     int add(int a, int b, int matrix, int tip = -1) {
         sends.push_back({slots++, a, b, matrix, tip});

@@ -5800,7 +5800,12 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &
     auto &contributions = work.contributions;
     contributions.resize(count);
     // Bound scratch storage independently of the number of nodes in the tree.
-    const int64_t batch = site_loglk ? std::min<int64_t>(count, std::max<int64_t>(1, (1 << 20) / nPos)) : count;
+    // Give wide alignments a full team of independent rows when possible.
+    // A single row already exceeds the usual scratch budget on long inputs.
+    const int64_t team = parallel ? omp_get_max_threads() : 1;
+    const int64_t width = site_loglk ? std::min<int64_t>(team, (int64_t(1) << 25) / nPos) : 0;
+    const int64_t batch = site_loglk ? std::min<int64_t>(count,
+            std::max<int64_t>({1, width, (1 << 20) / nPos})) : count;
     auto &rows = work.rows;
     auto &product = work.product;
     if (site_loglk) {

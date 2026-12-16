@@ -40,7 +40,8 @@ def check(binary, work, threads, name, msa, flags):
             if "-gamma" in flags and not gamma:
                 raise AssertionError(f"missing Gamma likelihood for {cmd}")
             counts = re.findall(rb"(?:Bad splits: |Violating constraints: )[^\r\n]+", result.stderr)
-            observed = (result.stdout, gamma, counts)
+            g4 = re.findall(rb"G4 final LogLk ([^\r\n]+)", result.stderr)
+            observed = (result.stdout, gamma, counts, g4)
             if reference is None:
                 reference = observed
             if reference != observed:
@@ -63,6 +64,12 @@ def main():
         constraints.write_text("".join(f">s{i}\n{i % 2}0-{int(i % 3 == 0)}\n"
                                        for i in range(20)))
         check(binary, work, threads, "protein", aa, ["-lg", "-gamma", "-double-precision"])
+        # Enough complete pattern groups for a host/device split and an
+        # incomplete tail. The short tree also exercises local branch fits.
+        wide = work / "wide.fa"
+        alignment(wide, "ACDEFGHIKLMNPQRSTVWY---", 12, 1739)
+        check(binary, work, threads, "gamma-tiles", wide,
+              ["-threads-level", "4", "-lg", "-gamma", "-double-precision"])
         sparse = work / "sparse.fa"
         alignment(sparse, "ACDEFGHIKLMNPQRSTVWY" + "-" * 60, 67, 322)
         check(binary, work, threads, "sparse", sparse,
