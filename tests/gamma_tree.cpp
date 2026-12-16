@@ -1,6 +1,8 @@
 #include "../src/GammaTree.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <set>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -79,4 +81,41 @@ int main() {
     }
     require(std::abs(exact-fitted) < 1e-8, "weighted quartet likelihood");
     std::cout << report;
+
+    // Every nontrivial split of a balanced octet gets informative
+    // transversions. Start with four incompatible cherries. Verify the
+    // unrooted bipartitions, including a split crossing the start root.
+    std::array<std::vector<char>,8> seq;
+    const std::set<int> target{3,12,15,48,63};
+    for (int j=0; j<193; ++j) {
+        int pattern=j%17;
+        int mask=pattern<5 ? *std::next(target.begin(),pattern) :
+                 pattern<13 ? 1<<(pattern-5) : 0;
+        for (int i=0; i<8; ++i)
+            seq[i].push_back(j%29==i ? 127 : ((j&3)^((mask>>i)&1)));
+    }
+    tree.sites=int(seq[0].size());
+    tree.root=13;
+    tree.leaves.clear();
+    tree.edges.clear();
+    for (int i=0; i<8; ++i) {
+        tree.leaves.push_back(seq[i].data());
+        tree.edges.push_back({i,8+i%4,.1,0});
+    }
+    for (int i=0; i<4; ++i) tree.edges.push_back({8+i,12+i/2,.1,0});
+    tree.edges.push_back({12,13,.1,0});
+    tree.refine(6,-1,17,out);
+    int masks[14]={};
+    for (int i=0; i<8; ++i) masks[i]=1<<i;
+    std::set<int> found;
+    for (auto i=tree.edges.rbegin(); i!=tree.edges.rend(); ++i) {
+        int m=masks[i->node];
+        masks[i->parent]|=m;
+        require(std::isfinite(i->length) && i->length>0, "finite fitted length");
+        if (i->node>=8) {
+            require(i->support>=0 && i->support<=1, "split support");
+            found.insert(std::min(m,255^m));
+        }
+    }
+    require(masks[13]==255 && found==target, "octet topology");
 }

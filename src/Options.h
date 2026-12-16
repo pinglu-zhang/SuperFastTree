@@ -73,6 +73,7 @@ namespace veryfasttree {
         bool intree1 = false;        /* the same starting tree each round */
         int nni = -1;            /* number of rounds of NNI, defaults to 4*log2(n) */
         int spr = 2;            /* number of rounds of SPR */
+        int gammaSPRLength = -1; // automatic distance for likelihood walks
         int maxSPRLength = 10;    /* maximum distance to move a node */
         int MLnni = -1;        /* number of rounds of ML NNI, defaults to 2*log2(n) */
         bool MLlen = false;        /* optimize branch lengths; no topology changes */

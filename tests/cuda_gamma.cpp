@@ -1,0 +1,124 @@
+#include "../src/operations/CudaGamma.h"
+#include "../src/operations/DeterministicMath.h"
+#include <cuda_runtime.h>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+using namespace veryfasttree;
+using namespace veryfasttree::g4;
+
+void same(double a, double b) {
+    if (math_detail::bits(a)!=math_detail::bits(b)) throw std::runtime_error("Gamma4 bit mismatch");
+}
+
+// Reference is scalar site-by-site pruning. Three leaves, a rolling send
+// through a healed edge, and a change of one destination matrix exercise
+// dependency ordering, missing data, gradient rows and cache invalidation.
+template<int S> void check() {
+    const int n=139;
+    std::vector<int> weights(n);
+    std::vector<std::vector<unsigned char>> code(3,std::vector<unsigned char>(n));
+    for (int j=0; j<n; ++j) {
+        weights[j]=1+j%5;
+        for (int i=0; i<3; ++i)
+            code[i][j]=(j+i)%11 ? (j*7+i*3)%S : 127;
+    }
+    Model<S> m={};
+    std::vector<Matrix<S>> p(5), qp(5);
+    for (int i=0; i<S; ++i) {
+        m.pi[i]=1./S;
+        for (int k=0; k<S; ++k) m.q[i][k]=1./S-(i==k);
+    }
+    for (int c=0; c<4; ++c) {
+        m.rate[c]=(c+1)*.4;
+        m.dr[c]=(c-1.5)*.031;
+        for (int h=0; h<5; ++h) {
+            double e=std::exp(-m.rate[c]*(h+1)*.07);
+            for (int i=0; i<S; ++i)
+                for (int j=0; j<S; ++j) {
+                    p[h].a[c][i][j]=(1-e)/S+(i==j ? e : 0);
+                    qp[h].a[c][i][j]=e*m.q[i][j];
+                }
+        }
+    }
+    Device<S> device(code,weights);
+    Plan plan;
+    for (int i=0; i<3; ++i) plan.add(-1,-1,i,i);
+    plan.base=plan.prefix=plan.matrices=3;
+    plan.add(0,-1,3);
+    plan.add(3,1,4);
+    plan.scores={{0,1,2,-1},{3,1,2,0},{4,0,2,-1}};
+    plan.gradients={{0,1,2,0,0},{4,0,2,4,-1}};
+    for (int pass=0; pass<3; ++pass) {
+        if (pass==1) std::swap(p[3],p[4]);
+        if (pass==2) {
+            std::swap(p[0],p[1]);
+            std::swap(qp[0],qp[1]);
+        }
+        std::vector<double> result(3*plan.rows()), delta(2*n), oracle(result.size());
+        device.evaluate(plan,m,p,qp,1,n,pass==2 ? 2 : 1,result.data(),delta.data());
+        for (int first=0; first<n; first+=8) {
+            double tile[7]={};
+            for (int j=first; j<first+8 && j<n; ++j) {
+                double den[2]={}, num[2]={}, shape[2]={}, lk[3]={};
+                for (int c=0; c<4; ++c) {
+                    double v[5][S]={}, g[2]={};
+                    for (int i=0; i<S; ++i)
+                        for (int t=0; t<3; ++t)
+                            v[t][i]=code[t][j]<S ? p[t].a[c][i][code[t][j]] : 1;
+                    for (int i=0; i<S; ++i)
+                        for (int k=0; k<S; ++k)
+                            v[3][i]+=p[3].a[c][i][k]*v[0][k];
+                    for (int i=0; i<S; ++i)
+                        for (int k=0; k<S; ++k)
+                            v[4][i]+=p[4].a[c][i][k]*(v[3][k]*v[1][k]);
+                    for (int i=0; i<S; ++i) {
+                        lk[0]+=m.pi[i]*v[0][i]*v[1][i]*v[2][i];
+                        lk[1]+=m.pi[i]*v[3][i]*v[1][i]*v[2][i]*v[0][i];
+                        lk[2]+=m.pi[i]*v[4][i]*v[0][i]*v[2][i];
+                        double change=0;
+                        for (int k=0; k<S; ++k) change+=m.q[i][k]*v[4][k];
+                        double r=m.pi[i]*v[1][i]*v[2][i], s=m.pi[i]*v[0][i]*v[2][i];
+                        den[0]+=v[0][i]*r;
+                        den[1]+=v[4][i]*s;
+                        g[0]+=(code[0][j]<S ? qp[0].a[c][i][code[0][j]] : 0)*r;
+                        g[1]+=change*s;
+                    }
+                    for (int t=0; t<2; ++t) {
+                        num[t]+=m.rate[c]*g[t];
+                        shape[t]+=m.dr[c]*g[t];
+                    }
+                }
+                double root=deterministic_log(.25*lk[0]);
+                tile[0]+=weights[j]*root;
+                for (int t=0; t<2; ++t) {
+                    double diff=deterministic_log(.25*lk[t+1])-root;
+                    same(delta[t*n+j],diff);
+                    tile[1+t]+=weights[j]*diff;
+                    tile[3+2*t]+=weights[j]*(num[t]/den[t]);
+                    tile[4+2*t]+=weights[j]*(shape[t]/den[t]);
+                }
+            }
+            for (int k=0; k<7; ++k) oracle[first/group*7+k]+=tile[k];
+        }
+        for (size_t k=0; k<result.size(); ++k) same(result[k],oracle[k]);
+        std::vector<uint32_t> counts(n*32);
+        std::vector<double> sums(64);
+        for (size_t j=0; j<counts.size(); ++j) counts[j]=(j*13)%5;
+        device.bootstrap(1,delta.data(),counts.data(),32,sums.data());
+        for (int r=0; r<64; ++r) {
+            double v=0;
+            for (int j=0; j<n; ++j) v+=delta[r/32*n+j]*counts[j*32+r%32];
+            same(v,sums[r]);
+        }
+    }
+}
+
+int main() {
+    int devices=0;
+    if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    check<4>();
+    check<20>();
+    std::cout << "Gamma4 CUDA, scalar and cached likelihoods agree\n";
+}

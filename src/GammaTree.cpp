@@ -1,3 +1,8 @@
+#include <limits>
+#include <omp.h>
+#include "operations/CudaGamma.h"
+#include "operations/DeterministicMath.h"
+#include <boost/align/aligned_allocator.hpp>
 #include "GammaTree.h"
 #include "Knuth.h"
 #include "Constants.h"
@@ -28,6 +33,10 @@ double lowerGamma(double a, double x) {
 }
 }
 
+int GammaTree::fullWalkLimit(int states) {
+    return int(std::cbrt(4e9/(states*states)));
+}
+
 void gammaMeans(double a, double rates[4]) {
     double prev = 0;
     for (int i = 1; i < 4; ++i) {
@@ -48,7 +57,7 @@ void gammaMeans(double a, double rates[4]) {
 namespace {
 using Vec = std::vector<double>;
 constexpr int lanes = 8;
-constexpr double logScale = 256 * 0.69314718055994530942;
+using namespace g4;
 constexpr double minLength = Constants::MLMinBranchLengthDouble;
 
 struct Patterns {
@@ -181,11 +190,8 @@ double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objec
     return f;
 }
 
-template<int S> struct Matrix {
-    double a[4][S][S];
-};
 template<int S> struct Message {
-    double v[4][S][lanes];
+    alignas(64) double v[4][S][lanes];
     int exponent[lanes];
 
     void normalize() {
@@ -215,12 +221,12 @@ template<int S> struct Message {
         for (int j = 0; j < lanes; ++j)
             exponent[j] = a.exponent[j] + (b ? b->exponent[j] : 0);
         for (int c = 0; c < 4; ++c) {
-            double product[S][lanes];
+            alignas(64) double product[S][lanes];
             for (int k = 0; k < S; ++k)
                 for (int j = 0; j < lanes; ++j)
                     product[k][j] = a.v[c][k][j] * (b ? b->v[c][k][j] : 1);
             for (int i = 0; i < S; ++i) {
-                double y[lanes] = {};
+                alignas(64) double y[lanes] = {};
                 for (int k = 0; k < S; ++k) {
                     #pragma omp simd
                     for (int j = 0; j < lanes; ++j) y[j] += p.a[c][i][k] * product[k][j];
@@ -249,10 +255,20 @@ template<int S> class Search {
     Patterns patterns;
     std::ostream &log;
     double alpha = 1, rates[4], dr[4];
-    double generator[S][S];
+    Model<S> kernel;
+    std::vector<P> derivative;
+    size_t version = 0, cached = 0;
+    int cachedStride = 0;
+    using Storage = std::vector<M,boost::alignment::aligned_allocator<M,64>>;
+    Storage cache;
+    std::vector<Storage> workers;
+#if USE_CUDA
+    std::unique_ptr<Device<S>> gpu;
+#endif
     std::vector<P> transition;
     std::vector<int> matrixId;
     int unique, tiles;
+    double coverage;
 
     // For small t, I + V (exp(Dt)-I) V^-1 avoids cancellation.
     // Set the diagonal by row sum to enforce P(t)1 = 1.
@@ -276,164 +292,268 @@ template<int S> class Search {
         }
     }
 
+    // Store Q P at tips. The two derivatives share this table and
+    // differ only in their per-category factors r and t dr/dlog(alpha).
+    void tipDerivative(int k) {
+        const P &p = transition[k];
+        P &d = derivative[k];
+        for (int c=0; c<4; ++c)
+            for (int i=0; i<S; ++i) {
+                std::fill_n(d.a[c][i], S, 0.);
+                for (int h=0; h<S; ++h) {
+                    #pragma omp simd
+                    for (int j=0; j<S; ++j) d.a[c][i][j] += kernel.q[i][h]*p.a[c][h][j];
+                }
+            }
+    }
+
     void prepare() {
+        ++version;
+        transition.resize(tree.order.size());
+        derivative.resize(tree.order.size());
         double up[4], down[4];
         const double h = 1e-5;
         gammaMeans(alpha, rates);
         gammaMeans(alpha * std::exp(h), up);
         gammaMeans(alpha * std::exp(-h), down);
         for (int c = 0; c < 4; ++c) dr[c] = (up[c] - down[c]) / (2*h);
+        std::copy_n(rates,4,kernel.rate);
+        std::copy_n(dr,4,kernel.dr);
         const int count = int(tree.order.size());
         #pragma omp parallel for schedule(static) if(count > 32)
         for (int k = 0; k < count; ++k) {
             const int i = tree.order[k];
             matrixId[i] = matrixId[tree.mate[i]] = k;
             matrix(transition[k], tree.length[i]);
+            if (i/3 < tree.tips) tipDerivative(k);
         }
     }
 
-    void propagate(M &out, const M *msg, int i, int p, const P &mat) const {
-        if (i / 3 < tree.tips) out.tip(patterns.code[i/3].data() + p, mat);
-        else out.send(msg[next(i)], &msg[prev(i)], mat);
+    // Internal half edges are dense after subtracting the unused tip slots.
+    int slot(int i) const { return i-3*tree.tips; }
+    Send incoming(int i, int mat) const {
+        if (i/3 < tree.tips) return {-1,-1,-1,mat,i/3};
+        return {-1,slot(next(i)),slot(prev(i)),mat,-1};
+    }
+    Plan pruning(bool both = true) const {
+        Plan plan;
+        plan.slots = int(tree.mate.size()) - 3*tree.tips;
+        auto send = [&](int i) {
+            Send op = incoming(i,matrixId[i]);
+            op.out = slot(tree.mate[i]);
+            plan.sends.push_back(op);
+        };
+        for (auto it=tree.order.rbegin(); it!=tree.order.rend(); ++it) send(*it);
+        if (both) {
+            for (int i : tree.order) if (i/3 >= tree.tips) send(tree.mate[i]);
+            plan.prefix = int(plan.sends.size());
+            plan.base = plan.slots;
+            plan.matrices = int(tree.order.size());
+        }
+        int r = slot(3*tree.root);
+        plan.scores.push_back({r,r+1,r+2,-1});
+        return plan;
     }
 
-    void messages(M *msg, int p) const {
-        for (auto k = tree.order.rbegin(); k != tree.order.rend(); ++k)
-            propagate(msg[tree.mate[*k]], msg, *k, p, transition[matrixId[*k]]);
-        for (int i : tree.order)
-            if (i / 3 >= tree.tips)
-                propagate(msg[i], msg, tree.mate[i], p, transition[matrixId[i]]);
+    void scores(const M &a, const M &b, const M &c, const M *d, double *out) const {
+        alignas(64) double sum[lanes] = {};
+        for (int r=0; r<4; ++r)
+            for (int i=0; i<S; ++i)
+                for (int j=0; j<lanes; ++j)
+                    sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
+                              (d ? d->v[r][i][j] : 1);
+        for (int j=0; j<lanes; ++j)
+            out[j] = deterministic_log(0.25*sum[j]) - logScale*
+                (a.exponent[j]+b.exponent[j]+c.exponent[j]+(d ? d->exponent[j] : 0));
     }
 
-    void scores(const M &a, const M &b, const M &d, double *out) const {
-        double sum[lanes] = {};
-        for (int c = 0; c < 4; ++c)
-            for (int i = 0; i < S; ++i)
-                for (int j = 0; j < lanes; ++j)
-                    sum[j] += model.frequency[i] * a.v[c][i][j] * b.v[c][i][j] * d.v[c][i][j];
-        for (int j = 0; j < lanes; ++j)
-            out[j] = std::log(0.25 * sum[j]) - logScale * (a.exponent[j] + b.exponent[j] + d.exponent[j]);
-    }
+    struct Messages {
+        M *base, *scratch;
+        int fixed;
+        M &operator[](int i) const { return i<fixed ? base[i] : scratch[i-fixed]; }
+    };
 
-    // dP/dt = r Q P. At a receiving vertex the product of the other
-    // two incoming messages is independent of the edge being differentiated.
-    // Chain the four category derivatives into one derivative for log(alpha).
-    double gradient(const M &a, const M &b, const M &d, int p, double t, double &shape) const {
-        double den[lanes] = {}, num[lanes] = {}, da[lanes] = {};
-        for (int c = 0; c < 4; ++c) {
-            double g[lanes] = {};
-            for (int i = 0; i < S; ++i) {
-                double change[lanes] = {};
-                for (int k = 0; k < S; ++k) {
-                    #pragma omp simd
-                    for (int j = 0; j < lanes; ++j) change[j] += generator[i][k] * a.v[c][k][j];
+    void gradient(const Derivative &op, Messages m, int p, double *out, double *shape) const {
+        const M &a=m[op.a], &b=m[op.b], &d=m[op.c];
+        alignas(64) double den[lanes]={}, num[lanes]={}, da[lanes]={};
+        const unsigned char *code = op.tip < 0 ? nullptr : patterns.code[op.tip].data()+p;
+        for (int c=0; c<4; ++c) {
+            alignas(64) double g[lanes]={};
+            for (int i=0; i<S; ++i) {
+                alignas(64) double change[lanes]={};
+                if (code) {
+                    const double *row = derivative[op.matrix].a[c][i];
+                    for (int j=0; j<lanes; ++j) change[j] = code[j]<S ? row[code[j]] : 0;
+                } else {
+                    for (int k=0; k<S; ++k) {
+                        #pragma omp simd
+                        for (int j=0; j<lanes; ++j) change[j] += kernel.q[i][k]*a.v[c][k][j];
+                    }
                 }
-                for (int j = 0; j < lanes; ++j) {
-                    const double rest = model.frequency[i] * b.v[c][i][j] * d.v[c][i][j];
-                    den[j] += a.v[c][i][j] * rest;
-                    g[j] += change[j] * rest;
+                for (int j=0; j<lanes; ++j) {
+                    const double rest = kernel.pi[i]*b.v[c][i][j]*d.v[c][i][j];
+                    den[j] += a.v[c][i][j]*rest;
+                    g[j] += change[j]*rest;
                 }
             }
-            for (int j = 0; j < lanes; ++j) {
-                num[j] += rates[c] * g[j];
-                da[j] += dr[c] * g[j];
+            for (int j=0; j<lanes; ++j) {
+                num[j] += rates[c]*g[j];
+                da[j] += dr[c]*g[j];
             }
         }
-        double result = 0;
-        for (int j = 0; j < lanes && p+j < unique; ++j) {
-            const double w = patterns.weight[p+j] / den[j];
-            result += w * num[j];
-            shape += w * da[j] * t;
+        for (int j=0; j<lanes; ++j) {
+            out[j] = num[j]/den[j];
+            shape[j] = da[j]/den[j];
         }
-        return result;
     }
 
-    // A bounded number of fixed stripes keeps reductions identical with
-    // any number of workers. A stripe owns one site tile's directional CLVs.
-    template<class Visit>
-    Vec traverse(int width, Visit visit, int stride = 1) const {
-        int stripes = std::min(128, (tiles + stride - 1) / stride);
-        std::vector<Vec> partial(stripes, Vec(width));
-        #pragma omp parallel if(stripes > 1)
+    // Reuse the directional prefix when screening and polishing on the
+    // same patterns. Every change in lengths, topology or alpha increments
+    // version. Wide full-data passes stream through one tile per worker.
+    void cpu(const Plan &plan, int stride, int samples, double *partial, double *delta) {
+        const int blocks = (samples+group-1)/group;
+        const size_t entries = size_t(plan.base)*((samples+lanes-1)/lanes);
+        const bool keep = entries && entries*sizeof(M) <= (size_t(2)<<30);
+        const bool reuse = keep && cached==version && cachedStride==stride;
+        if (keep && !reuse) {
+            cache.resize(entries);
+            cached = version;
+            cachedStride = stride;
+        }
+        const int grain = blocks<omp_get_max_threads() ? lanes : group;
+        const int tasks = (samples+grain-1)/grain;
+        Vec scratch(grain==lanes ? size_t(tasks)*plan.rows() : 0);
+        workers.resize(omp_get_max_threads());
+        #pragma omp parallel if(tasks>1)
         {
-            std::unique_ptr<M[]> store(new M[tree.mate.size()]);
+            Vec local(plan.rows());
+            Storage &temp=workers[omp_get_thread_num()];
+            int slots=plan.slots-(keep ? plan.base : 0);
+            if (int(temp.size())<slots) temp.resize(slots);
             #pragma omp for schedule(static)
-            for (int s = 0; s < stripes; ++s) {
-                for (int tile = stride*s; tile < tiles; tile += stride*stripes) {
-                    const int p = lanes * tile;
-                    M *msg = store.get();
-                    messages(msg, p);
-                    const M *top = msg + 3*tree.root;
-                    double lk[lanes];
-                    scores(top[0], top[1], top[2], lk);
-                    visit(p, msg, lk, partial[s]);
+            for (int task=0; task<tasks; ++task) {
+                double *row = (grain==lanes ? scratch.data() : partial) + size_t(task)*plan.rows();
+                for (int pos=task*grain; pos<std::min(samples,(task+1)*grain); pos+=lanes) {
+                    const int p=pos*stride;
+                    M *base=keep ? cache.data()+size_t(pos/lanes)*plan.base : nullptr;
+                    Messages m{base,temp.data(),keep ? plan.base : 0};
+                    for (int k=reuse ? plan.prefix : 0; k<int(plan.sends.size()); ++k) {
+                        const Send &op=plan.sends[k];
+                        if (op.tip>=0)
+                            m[op.out].tip(patterns.code[op.tip].data()+p,transition[op.matrix]);
+                        else m[op.out].send(m[op.a],op.b<0 ? nullptr : &m[op.b],transition[op.matrix]);
+                    }
+                    double root[lanes]={}, value[lanes], da[lanes];
+                    std::fill(local.begin(),local.end(),0.);
+                    int k=0;
+                    for (const auto &s : plan.scores) {
+                        scores(m[s.a],m[s.b],m[s.c],s.d<0 ? nullptr : &m[s.d],value);
+                        if (!k) std::copy_n(value,lanes,root);
+                        for (int j=0; j<lanes && pos+j<samples; ++j) {
+                            double v=k ? value[j]-root[j] : value[j];
+                            local[k] += v*patterns.weight[p+j];
+                            if (delta && k) delta[size_t(k-1)*unique+p+j]=v;
+                        }
+                        ++k;
+                    }
+                    for (const auto &op : plan.gradients) {
+                        gradient(op,m,p,value,da);
+                        for (int j=0; j<lanes && pos+j<samples; ++j) {
+                            local[k] += value[j]*patterns.weight[p+j];
+                            local[k+1] += da[j]*patterns.weight[p+j];
+                        }
+                        k+=2;
+                    }
+                    for (int j=0; j<plan.rows(); ++j) row[j]+=local[j];
                 }
             }
         }
-        Vec result(width);
-        for (const auto &row : partial)
-            for (int k = 0; k < width; ++k) result[k] += row[k];
-        return result;
+        if (grain==lanes)
+            for (int i=0; i<tasks; ++i)
+                for (int k=0; k<plan.rows(); ++k)
+                    partial[size_t(i*lanes/group)*plan.rows()+k]+=scratch[size_t(i)*plan.rows()+k];
     }
 
-    double fit(int iterations, double tolerance) {
+    int samplesFor(int stride) const {
+        int last = ((tiles-1)/stride)*lanes;
+        return last+std::min(lanes,unique-last*stride);
+    }
+    Vec evaluate(const Plan &plan, int stride, Vec *delta=nullptr) {
+        const int samples=samplesFor(stride), blocks=(samples+group-1)/group;
+        if (delta) delta->resize(size_t(plan.scores.size()-1)*unique);
+        double *dst = delta ? delta->data() : nullptr;
+        Vec partial(size_t(blocks)*plan.rows());
+#if USE_CUDA
+        if (gpu) gpu->evaluate(plan,kernel,transition,derivative,stride,samples,version,partial.data(),dst);
+        else
+#endif
+            cpu(plan,stride,samples,partial.data(),dst);
+        Vec result(plan.rows());
+        for (int block=0; block<blocks; ++block)
+            for (int k=0; k<plan.rows(); ++k) result[k]+=partial[size_t(block)*plan.rows()+k];
+        return result;
+    }
+    double weight(int stride) const {
+        if (stride==1) return model.sites;
+        double total=0;
+        for (int p=0; p<unique; p+=stride*lanes)
+            for (int j=p; j<std::min(p+lanes,unique); ++j) total+=patterns.weight[j];
+        return total;
+    }
+
+    double fit(int iterations, double tolerance, int stride=1) {
         Vec x;
         for (int i : tree.order) x.push_back(std::sqrt(tree.length[i]));
         x.push_back(std::log(alpha));
+        const double total=weight(stride);
         auto apply = [&](const Vec &z) {
-            for (size_t k = 0; k < tree.order.size(); ++k) {
-                const int i = tree.order[k];
-                tree.length[i] = tree.length[tree.mate[i]] = z[k] * z[k];
+            for (size_t k=0; k<tree.order.size(); ++k) {
+                const int i=tree.order[k];
+                tree.length[i]=tree.length[tree.mate[i]]=z[k]*z[k];
             }
-            alpha = std::exp(z.back());
+            alpha=std::exp(z.back());
             prepare();
         };
+        Vec applied;
         auto objective = [&](const Vec &z, Vec &g) {
             apply(z);
-            Vec v = traverse(int(z.size())+1, [&](int p, const M *m, const double *lk, Vec &part) {
-                for (int j = 0; j < lanes && p+j < unique; ++j)
-                    part.back() += lk[j] * patterns.weight[p+j];
-                for (size_t k = 0; k < tree.order.size(); ++k) {
-                    const int i = tree.mate[tree.order[k]];
-                    part[k] += gradient(m[i], m[next(i)], m[prev(i)], p, tree.length[i], part[z.size()-1]);
-                }
-            });
-            for (size_t k = 0; k < g.size(); ++k)
-                g[k] = -v[k] * (k+1 == g.size() ? 1 : 2*z[k]) / model.sites;
-            return -v.back() / model.sites;
-        };
-        double f = minimize(x, iterations, tolerance / model.sites, tree.order.size(), objective);
-        apply(x);
-        return -f * model.sites;
-    }
-
-    // Both NNI neighbors retain their incident branch lengths for the first
-    // comparison. A joint length/shape fit verifies a batch before acceptance.
-    Vec neighbors(Vec *siteDelta = nullptr) const {
-        const int n = int(tree.order.size());
-        if (siteDelta) siteDelta->resize(size_t(2) * (tree.tips - 3) * unique);
-        return traverse(2*n, [&](int p, const M *m, const double *lk, Vec &part) {
-            size_t split = 0;
-            for (int k = 0; k < n; ++k) {
-                const int i = tree.order[k], v = tree.mate[i];
-                if (i/3 < tree.tips) continue;
-                for (int side = 0; side < 2; ++side) {
-                    int c = side ? prev(v) : next(v), d = side ? next(v) : prev(v);
-                    M alt;
-                    alt.send(m[next(i)], &m[c], transition[k]);
-                    double other[lanes];
-                    scores(alt, m[prev(i)], m[d], other);
-                    for (int j = 0; j < lanes && p+j < unique; ++j) {
-                        const double delta = other[j] - lk[j];
-                        part[2*k + side] += patterns.weight[p+j] * delta;
-                        if (siteDelta) (*siteDelta)[split*unique + p+j] = delta;
-                    }
-                    ++split;
-                }
+            applied=z;
+            Plan plan=pruning();
+            for (int i : tree.order) {
+                int u=tree.mate[i];
+                plan.gradients.push_back({slot(u),slot(next(u)),slot(prev(u)),matrixId[i],i/3<tree.tips ? i/3 : -1});
             }
-        });
+            Vec v=evaluate(plan,stride);
+            double shape=0;
+            for (size_t k=0; k<tree.order.size(); ++k) {
+                g[k]=-v[1+2*k]*(2*z[k])/total;
+                shape+=v[2+2*k]*tree.length[tree.order[k]];
+            }
+            g.back()=-shape/total;
+            return -v[0]/total;
+        };
+        double f=minimize(x,iterations,tolerance/total,tree.order.size(),objective);
+        if (x!=applied) apply(x);
+        return -f*total;
     }
 
+    Vec neighbors(Vec *delta=nullptr, int stride=1) {
+        Plan plan=pruning();
+        for (int i : tree.order) {
+            if (i/3<tree.tips) continue;
+            int v=tree.mate[i];
+            for (int c : {next(v),prev(v)}) {
+                int h=plan.add(slot(next(i)),slot(c),matrixId[i]);
+                plan.scores.push_back({h,slot(prev(i)),slot(c==next(v) ? prev(v) : next(v)),-1});
+            }
+        }
+        Vec scores=evaluate(plan,stride,delta), result(2*tree.order.size());
+        int j=1;
+        for (size_t k=0; k<tree.order.size(); ++k)
+            if (tree.order[k]/3>=tree.tips)
+                for (int side=0; side<2; ++side) result[2*k+side]=scores[j++];
+        return result;
+    }
     void interchange(int pick) {
         int i = tree.order[pick/2], v = tree.mate[i];
         int a = prev(i), b = (pick%2) ? prev(v) : next(v);
@@ -442,182 +562,331 @@ template<int S> class Search {
         tree.link(b, x, tree.length[x]);
     }
 
-    // Rank the two possible departure directions at each edge by the cost
-    // of breaking its current split. The number of seeds and target edges
-    // both grow as sqrt(N) on long alignments. Spend more of the same
-    // work budget on additional seeds when few distinct patterns are present.
-    std::vector<Move> paths(const Vec &nni, int radius) const {
-        std::vector<int> internal;
-        for (size_t k = 0; k < tree.order.size(); ++k)
-            if (tree.order[k]/3 >= tree.tips) internal.push_back(int(k));
-        auto best = [&](int k) { return std::max(nni[2*k], nni[2*k+1]); };
-        std::stable_sort(internal.begin(), internal.end(), [&](int a, int b) { return best(a) > best(b); });
-        const int width = int(std::ceil(std::sqrt(double(tree.tips))));
-        const double density = std::max(1.0, tree.tips / std::sqrt(double(unique)));
-        const double budget = 16.0 * width * width * density;
-        std::vector<Move> result;
-        for (int k : internal) {
-            const int edge = tree.order[k];
-            for (int a : {edge, tree.mate[edge]}) {
-                for (int q : {next(a), prev(a)}) {
-                    std::vector<std::vector<int>> queue;
-                    auto extend = [&](int i, const std::vector<int> &path) {
-                        const int u = tree.mate[i];
-                        if (u/3 < tree.tips) return;
-                        for (int x : {next(u), prev(u)}) {
-                            queue.push_back(path);
-                            queue.back().push_back(x);
-                        }
-                    };
-                    extend(a, {});
-                    for (size_t j = 0; j < queue.size() && j < size_t(4*width); ++j) {
-                        auto path = queue[j];
-                        const int x = path.back();
-                        if (int(path.size()) < radius) extend(x, path);
-                        const double half = tree.length[x]/2;
-                        result.push_back({q, std::move(path), 0, {{tree.length[q], half, half}}});
-                    }
+    // Fit pairwise path lengths on a logarithmic grid under the current
+    // discrete mixture. Missing pairs carry no information. Use BioNJ's
+    // variance update to reduce noise in the agglomeration order.
+    Tree distanceStart() const {
+        const int n=tree.tips, grid=96;
+        std::vector<Vec> d(n,Vec(n)), variance;
+        Vec cost(grid*S*S), length(grid);
+        for (int k=0; k<grid; ++k) {
+            length[k]=10*std::exp((k-grid+1)*std::log(1e6)/(grid-1));
+            P p;
+            matrix(p,length[k]);
+            for (int i=0; i<S; ++i)
+                for (int j=0; j<S; ++j) {
+                    double prob=0;
+                    for (int c=0; c<4; ++c) prob+=p.a[c][i][j];
+                    cost[(k*S+i)*S+j]=-std::log(prob/4);
                 }
-            }
-            if (result.size() >= budget) break;
         }
-        return result;
-    }
-
-    // Remove q, concatenate its two surviving incident lengths, and rebuild
-    // only the path to x. Messages entering from all side branches remain
-    // exact, as does the message on the distal side of the destination.
-    void scorePaths(std::vector<Move> &moves, int stride, bool optimized) const {
-        std::vector<P> half;
-        std::vector<std::array<P,3>> fitted;
-        if (!optimized) {
-            half.resize(tree.order.size());
-            #pragma omp parallel for schedule(static)
-            for (int k = 0; k < int(tree.order.size()); ++k)
-                matrix(half[k], 0.5 * tree.length[tree.order[k]]);
-        } else {
-            fitted.resize(moves.size());
-            for (size_t k = 0; k < moves.size(); ++k)
-                for (int j = 0; j < 3; ++j) matrix(fitted[k][j],moves[k].lengths[j]);
-        }
-        Vec gain = traverse(int(moves.size()), [&](int p, const M *m, const double *lk, Vec &part) {
-            for (size_t k = 0; k < moves.size(); ++k) {
-                const auto &move = moves[k];
-                int a = next(move.q), b = prev(move.q);
-                if (tree.mate[a]/3 != move.path.front()/3) std::swap(a,b);
-                M work[2], far;
-                work[0].send(m[b], nullptr, transition[matrixId[a]]);
-                int in = tree.mate[a], current = 0;
-                const int target = move.path.back();
-                for (int x : move.path) {
-                    int side = next(x) == in ? prev(x) : next(x);
-                    const auto &mat = x == target ? (optimized ? fitted[k][1] : half[matrixId[x]]) : transition[matrixId[x]];
-                    work[1-current].send(work[current], &m[side], mat);
-                    current = 1-current;
-                    in = tree.mate[x];
-                }
-                propagate(far, m, in, p, optimized ? fitted[k][2] : half[matrixId[target]]);
-                M cut;
-                if (optimized) propagate(cut, m, tree.mate[move.q], p, fitted[k][0]);
-                double trial[lanes];
-                scores(optimized ? cut : m[move.q], work[current], far, trial);
-                for (int j = 0; j < lanes && p+j < unique; ++j)
-                    part[k] += patterns.weight[p+j] * (trial[j] - lk[j]);
-            }
-        }, stride);
-        for (size_t k = 0; k < moves.size(); ++k) moves[k].gain = gain[k];
-        std::stable_sort(moves.begin(), moves.end(), [](const Move &a, const Move &b) {
-            return a.gain > b.gain;
-        });
-    }
-
-    // Cache the three incident subtrees of each promising insertion. Each
-    // message is at the root of its subtree, before propagation through the
-    // edge whose length will be optimized. The pruning path is rebuilt once.
-    struct Junction {
-        M subtree[3];
-        int first;
-        double incumbent[lanes];
-    };
-
-    void polish(std::vector<Move> &moves, int stride) const {
-        const int count = int(moves.size());
-        const int samples = (tiles + stride - 1) / stride;
-        std::unique_ptr<Junction[]> cache(new Junction[size_t(count)*samples]);
-        traverse(0, [&](int p, const M *msg, const double *lk, Vec &) {
-            for (int k = 0; k < count; ++k) {
-                const auto &move = moves[k];
-                auto &row = cache[k*samples + p/(lanes*stride)];
-                row.first = p;
-                std::copy_n(lk, lanes, row.incumbent);
-                int a = next(move.q), b = prev(move.q);
-                if (tree.mate[a]/3 != move.path.front()/3) std::swap(a,b);
-                M work[2];
-                work[0].send(msg[b], nullptr, transition[matrixId[a]]);
-                int in = tree.mate[a], current = 0;
-                auto product = [](M &out, const M &u, const M &v) {
-                    for (int j = 0; j < lanes; ++j) out.exponent[j] = u.exponent[j] + v.exponent[j];
-                    for (int c = 0; c < 4; ++c)
-                        for (int i = 0; i < S; ++i)
-                            for (int j = 0; j < lanes; ++j) out.v[c][i][j] = u.v[c][i][j]*v.v[c][i][j];
-                    out.normalize();
-                };
-                for (int x : move.path) {
-                    int side = next(x) == in ? prev(x) : next(x);
-                    if (x == move.path.back()) {
-                        product(row.subtree[1], work[current], msg[side]);
-                        break;
-                    }
-                    work[1-current].send(work[current], &msg[side], transition[matrixId[x]]);
-                    current = 1-current;
-                    in = tree.mate[x];
-                }
-                for (int h : {0,2}) {
-                    int i = tree.mate[h == 0 ? move.q : move.path.back()];
-                    if (i/3 >= tree.tips) product(row.subtree[h], msg[next(i)], msg[prev(i)]);
-                }
-            }
-        }, stride);
+        int step=std::max(1,unique/16384);
         #pragma omp parallel for schedule(dynamic)
-        for (int k = 0; k < count; ++k) {
-            Move &move = moves[k];
-            const int side[] = {tree.mate[move.q]/3, -1, tree.mate[move.path.back()]/3};
-            double total = 0;
-            for (int s = 0; s < samples; ++s) {
-                int p = cache[k*samples+s].first;
-                for (int j = 0; j < lanes && p+j < unique; ++j) total += patterns.weight[p+j];
-            }
-            auto objective = [&](const Vec &x, Vec &g) {
-                P mat[3];
-                for (int i = 0; i < 3; ++i) matrix(mat[i], x[i]*x[i]);
-                std::fill(g.begin(), g.end(), 0);
-                double gain = 0;
-                for (int s = 0; s < samples; ++s) {
-                    const auto &row = cache[k*samples+s];
-                    int p = row.first;
-                    M branch[3];
-                    for (int i = 0; i < 3; ++i) {
-                        if (side[i] >= 0 && side[i] < tree.tips)
-                            branch[i].tip(patterns.code[side[i]].data()+p, mat[i]);
-                        else branch[i].send(row.subtree[i], nullptr, mat[i]);
+        for (int i=0; i<n; ++i)
+            for (int j=0; j<i; ++j) {
+                int pair[S*S]={}, overlap=0;
+                for (int p=0; p<unique; p+=step) {
+                    int a=patterns.code[i][p], b=patterns.code[j][p];
+                    if (a<S && b<S) {
+                        pair[a*S+b]+=patterns.weight[p];
+                        overlap+=patterns.weight[p];
                     }
-                    double trial[lanes], unused = 0;
-                    scores(branch[0],branch[1],branch[2],trial);
-                    for (int j = 0; j < lanes && p+j < unique; ++j)
-                        gain += (trial[j] - row.incumbent[j])*patterns.weight[p+j];
-                    for (int i = 0; i < 3; ++i)
-                        g[i] -= gradient(branch[i],branch[next(i)],branch[prev(i)],p,0,unused);
                 }
-                for (int i = 0; i < 3; ++i) g[i] *= 2*x[i]/total;
-                return -gain/total;
-            };
-            Vec x(3);
-            for (int i = 0; i < 3; ++i) x[i] = std::sqrt(std::max(1.0/model.sites,move.lengths[i]));
-            move.gain = -total * minimize(x, 5, 0.01/total, 3, objective);
-            for (int i = 0; i < 3; ++i) move.lengths[i] = x[i]*x[i];
+                double best=std::numeric_limits<double>::infinity(), t=10;
+                if (overlap)
+                    for (int k=0; k<grid; ++k) {
+                        double f=0;
+                        for (int a=0; a<S*S; ++a) f+=cost[k*S*S+a]*pair[a];
+                        if (f<best) { best=f; t=length[k]; }
+                    }
+                d[i][j]=d[j][i]=t;
+            }
+        variance=d;
+        Tree out=tree;
+        std::vector<int> active(n), end(n);
+        std::iota(active.begin(),active.end(),0);
+        for (int i=0; i<n; ++i) end[i]=3*i;
+        int node=n;
+        Vec sum(n);
+        auto clip=[](double t){ return std::min(5.,std::max(1e-4,t)); };
+        while (active.size()>3) {
+            const int size=int(active.size());
+            for (int i : active) {
+                sum[i]=0;
+                for (int j : active) sum[i]+=d[i][j];
+            }
+            int a=active[0], b=active[1];
+            double best=std::numeric_limits<double>::infinity();
+            for (int i : active)
+                for (int j : active) if (i<j) {
+                    double q=(size-2)*d[i][j]-sum[i]-sum[j];
+                    if (q<best) { a=i; b=j; best=q; }
+                }
+            double ta=(d[a][b]+(sum[a]-sum[b])/(size-2))/2;
+            double tb=d[a][b]-ta;
+            if (node==out.root) ++node;
+            out.link(3*node,end[a],clip(ta));
+            out.link(3*node+1,end[b],clip(tb));
+            end[a]=3*node+2;
+            ++node;
+            double delta=0;
+            for (int h : active) if (h!=a && h!=b) delta+=variance[b][h]-variance[a][h];
+            const double v=variance[a][b];
+            const double mix=v>0 ? std::min(1.,std::max(0.,.5+delta/(2*(size-2)*v))) : .5;
+            for (int h : active) if (h!=a && h!=b) {
+                d[a][h]=d[h][a]=mix*(d[a][h]-ta)+(1-mix)*(d[b][h]-tb);
+                variance[a][h]=variance[h][a]=mix*variance[a][h]+(1-mix)*variance[b][h]-mix*(1-mix)*v;
+            }
+            active.erase(std::find(active.begin(),active.end(),b));
         }
-        std::stable_sort(moves.begin(),moves.end(),[](const Move &a,const Move &b) {
-            return a.gain > b.gain;
+        for (int j=0; j<3; ++j) {
+            int a=active[j], b=active[next(j)], c=active[prev(j)];
+            out.link(out.root*3+j,end[a],clip((d[a][b]+d[a][c]-d[b][c])/2));
+        }
+        out.orient();
+        return out;
+    }
+
+    // Rank departure directions by their current NNI barrier. On small
+    // trees walk every surviving internal vertex for every directed cut.
+    // On larger trees thin the cuts, never a prefix of a breadth-first queue.
+    std::vector<Move> screen(const Vec &nni, int radius, int stride, int sweep) {
+        struct Visit { int q, in, parent, depth; };
+        std::vector<int> cuts;
+        int n=tree.tips;
+        for (int i=3*n; i<int(tree.mate.size()); ++i) cuts.push_back(i);
+        auto barrier = [&](int q) {
+            double gain=-std::numeric_limits<double>::infinity();
+            for (int a : {next(q),prev(q)}) if (tree.mate[a]/3>=n) {
+                int k=matrixId[a];
+                gain=std::max(gain,std::max(nni[2*k],nni[2*k+1]));
+            }
+            return gain;
+        };
+        const int width=int(std::ceil(std::sqrt(n)));
+        const int budget=std::max(4*width,3*GammaTree::fullWalkLimit(S));
+        if (int(cuts.size())>budget) {
+            std::stable_sort(cuts.begin(),cuts.end(),[&](int a,int b){ return barrier(a)>barrier(b); });
+            // Keep half for weak splits and rotate the rest across sweeps.
+            int keep=budget/2;
+            std::rotate(cuts.begin()+keep,cuts.begin()+keep+
+                        (sweep*keep)%(cuts.size()-keep),cuts.end());
+            cuts.resize(budget);
+        }
+        if (radius<0) radius=n<=budget/3 ? n : int(std::ceil(1.5*std::log2(n)));
+        const int limit=std::max(12,4*width);
+        std::vector<Move> candidates;
+        auto better=[](const Move &a,const Move &b){ return a.gain>b.gain; };
+        Plan plan=pruning();
+        std::vector<Visit> visits;
+        auto flush=[&]() {
+            if (visits.empty()) return;
+            Vec value=evaluate(plan,stride);
+            std::vector<int> order(visits.size());
+            std::iota(order.begin(),order.end(),0);
+            std::stable_sort(order.begin(),order.end(),[&](int a,int b){ return value[a+1]>value[b+1]; });
+            if (int(order.size())>limit) order.resize(limit);
+            for (int k : order) {
+                const Visit &v=visits[k];
+                for (int x : {next(v.in),prev(v.in)}) {
+                    std::vector<int> path;
+                    for (int j=k; visits[j].parent>=0; j=visits[j].parent)
+                        path.push_back(tree.mate[visits[j].in]);
+                    std::reverse(path.begin(),path.end());
+                    path.push_back(x);
+                    double half=tree.length[x]/2;
+                    candidates.push_back({v.q,std::move(path),value[k+1],{{tree.length[v.q],half,half}}});
+                }
+            }
+            std::stable_sort(candidates.begin(),candidates.end(),better);
+            if (int(candidates.size())>2*limit) candidates.resize(2*limit);
+            visits.clear();
+            plan=pruning();
+        };
+        // At the proximal endpoint both exits have identical unsplit
+        // scores. One healed send and one four-way score cover both. The
+        // three positive insertion lengths are fitted on the shortlist.
+        for (int q : cuts) {
+            for (int a : {next(q),prev(q)}) {
+                if (tree.mate[a]/3<n) continue;
+                int b=a==next(q) ? prev(q) : next(q);
+                int start=int(visits.size());
+                visits.push_back({q,tree.mate[a],-1,1});
+                for (int k=start; k<int(visits.size()); ++k) {
+                    Visit v=visits[k];
+                    int x=tree.mate[v.in], side=next(x);
+                    if (v.parent>=0 && side==visits[v.parent].in) side=prev(x);
+                    int work=plan.add(v.parent<0 ? slot(b) : plan.base+v.parent,
+                                      v.parent<0 ? -1 : slot(side),matrixId[x]);
+                    plan.scores.push_back({work,slot(next(v.in)),slot(prev(v.in)),slot(q)});
+                    if (v.depth<radius)
+                        for (int exit : {next(v.in),prev(v.in)}) if (tree.mate[exit]/3>=n)
+                            visits.push_back({q,tree.mate[exit],k,v.depth+1});
+                }
+                if (visits.size()>=2048) flush();
+            }
+        }
+        flush();
+        return candidates;
+    }
+
+    // Compile only the union of the shortlisted paths. The three incident
+    // branches are evaluated together, so local fits are also batched on CUDA.
+    Plan junctions(const std::vector<Move> &moves, bool derivatives) {
+        Plan plan=pruning();
+        std::unordered_map<uint64_t,int> prefix;
+        int matrix=int(tree.order.size());
+        for (const auto &move : moves) {
+            int a=next(move.q), b=prev(move.q);
+            if (tree.mate[a]/3!=move.path.front()/3) std::swap(a,b);
+            int l=slot(b), r=-1, x=a;
+            for (int exit : move.path) {
+                uint64_t key=(uint64_t(move.q)<<32)|unsigned(x);
+                auto entry=prefix.emplace(key,plan.slots);
+                if (entry.second) plan.add(l,r,matrixId[x]);
+                l=entry.first->second;
+                int in=tree.mate[x];
+                r=slot(next(exit)==in ? prev(exit) : next(exit));
+                x=exit;
+            }
+            Send incident[3]={incoming(tree.mate[move.q],matrix),{-1,l,r,matrix+1,-1},
+                              incoming(tree.mate[x],matrix+2)};
+            int h=plan.slots;
+            for (int i=0; i<3; ++i) {
+                const auto &op=incident[i];
+                plan.add(op.a,op.b,op.matrix,op.tip);
+                if (derivatives)
+                    plan.gradients.push_back({h+i,h+next(i),h+prev(i),op.matrix,op.tip});
+            }
+            plan.scores.push_back({h,h+1,h+2,-1});
+            matrix+=3;
+        }
+        return plan;
+    }
+
+    // Each candidate has an independent objective. Use a shared line
+    // search but retain the best point separately for each candidate.
+    Vec localFit(const Plan &plan, int stride, int iterations, int width,
+                 Vec &lengths, const Vec &bias={}) {
+        const int count=int(lengths.size())/width;
+        const int base=int(tree.order.size());
+        const double total=weight(stride);
+        transition.resize(base+lengths.size());
+        derivative.resize(transition.size());
+        const Vec original=lengths;
+        Vec x(lengths.size()), best(count,-std::numeric_limits<double>::infinity());
+        for (size_t k=0; k<x.size(); ++k) x[k]=std::sqrt(std::max(minLength,lengths[k]));
+        auto objective=[&](const Vec &z, Vec &g) {
+            #pragma omp parallel for schedule(static) if(count>8)
+            for (int k=0; k<int(z.size()); ++k) {
+                matrix(transition[base+k],z[k]*z[k]);
+                if (iterations && plan.gradients[k].tip>=0) tipDerivative(base+k);
+            }
+            Vec result=evaluate(plan,stride);
+            double sum=0;
+            for (int k=0; k<count; ++k) {
+                double gain=result[1+k];
+                for (int j=k*width; j<(k+1)*width; ++j) {
+                    double offset=bias.empty() ? 0 : bias[j];
+                    gain-=(z[j]*z[j]-original[j])*offset;
+                    if (iterations) g[j]=-(result[1+count+2*j]-offset)*2*z[j]/total;
+                }
+                sum+=gain;
+                if (gain>best[k]) {
+                    best[k]=gain;
+                    for (int j=k*width; j<(k+1)*width; ++j) lengths[j]=z[j]*z[j];
+                }
+            }
+            return -sum/total;
+        };
+        minimize(x,iterations,0.001/total,x.size(),objective);
+        return best;
+    }
+
+    void polish(std::vector<Move> &moves, int stride, int iterations) {
+        Plan plan=junctions(moves,iterations!=0);
+        Vec lengths;
+        for (const auto &m : moves) lengths.insert(lengths.end(),m.lengths.begin(),m.lengths.end());
+        Vec gain=localFit(plan,stride,iterations,3,lengths);
+        for (size_t k=0; k<moves.size(); ++k) {
+            moves[k].gain=gain[k];
+            std::copy_n(lengths.data()+3*k,3,moves[k].lengths.begin());
+        }
+        std::stable_sort(moves.begin(),moves.end(),[](const Move &a,const Move &b){return a.gain>b.gain;});
+    }
+
+    // Evaluate both orientations of the central edge for each NNI. The
+    // messages from outside the five branches stay unchanged throughout.
+    std::array<int,5> quartet(int pick) const {
+        int i=tree.order[pick/2], v=tree.mate[i];
+        return {{next(i),pick%2 ? prev(v) : next(v),prev(i),pick%2 ? next(v) : prev(v),i}};
+    }
+    bool refineSplits(double &current, int stride, bool fine=false) {
+        Vec nni=neighbors(nullptr,stride);
+        std::vector<int> picks;
+        for (int k=0; k<int(tree.order.size()); ++k)
+            if (tree.order[k]/3>=tree.tips) {
+                picks.push_back(2*k);
+                picks.push_back(2*k+1);
+            }
+        std::stable_sort(picks.begin(),picks.end(),[&](int a,int b){return nni[a]>nni[b];});
+        int width=int(std::ceil(std::sqrt(tree.tips)));
+        int limit=fine ? width : 4*width;
+        if (int(picks.size())>limit) picks.resize(limit);
+        Plan plan=pruning(), original=plan;
+        Vec lengths;
+        for (int k : picks) {
+            auto q=quartet(k);
+            int h=plan.slots, base=int(tree.order.size()+lengths.size());
+            for (int i=0; i<5; ++i) {
+                int e=q[i];
+                lengths.push_back(tree.length[e]);
+                // Orient the derivative at an internal receiving vertex.
+                int tip=tree.mate[e]/3;
+                original.gradients.push_back({slot(e),slot(next(e)),slot(prev(e)),matrixId[e],
+                                              tip<tree.tips ? tip : -1});
+                if (i==4) break;
+                Send op=incoming(tree.mate[e],base+i);
+                plan.add(op.a,op.b,op.matrix,op.tip);
+                plan.gradients.push_back({h+i,h+(i^1),h+4+i/2,base+i,op.tip});
+            }
+            plan.add(h+2,h+3,base+4);
+            plan.add(h,h+1,base+4);
+            plan.gradients.push_back({h+4,h,h+1,base+4,-1});
+            plan.scores.push_back({h+4,h,h+1,-1});
+        }
+        int local=std::max(stride,thin(std::max(4096,(fine ? 4 : 1)*196608/width)));
+        Vec bias;
+        if (local!=stride) {
+            // A pilot sample has a nonzero score even at the full-data
+            // optimum. Subtract its linear term on the four outer edges
+            // to avoid moving those lengths to fit sampling noise.
+            Vec score=evaluate(original,local);
+            for (size_t j=0; j<lengths.size(); ++j) bias.push_back(j%5==4 ? 0 : score[1+2*j]);
+        }
+        Vec gain=localFit(plan,local,7,5,lengths,bias);
+        if (local!=stride) {
+            plan.gradients.clear();
+            gain=localFit(plan,stride,0,5,lengths);
+        }
+        std::vector<int> order(picks.size()), batch;
+        std::iota(order.begin(),order.end(),0);
+        std::stable_sort(order.begin(),order.end(),[&](int a,int b){return gain[a]>gain[b];});
+        std::vector<bool> busy(tree.mate.size()/3);
+        for (int j : order) {
+            if (gain[j]<=.001) break;
+            auto q=quartet(picks[j]);
+            bool conflict=false;
+            for (int e : q) conflict|=busy[e/3] || busy[tree.mate[e]/3];
+            if (conflict) continue;
+            for (int e : q) busy[e/3]=busy[tree.mate[e]/3]=true;
+            batch.push_back(j);
+        }
+        return accept(current,stride,int(batch.size()),[&](int k) {
+            int j=batch[k];
+            auto q=quartet(picks[j]);
+            for (int i=0; i<5; ++i) tree.link(q[i],tree.mate[q[i]],lengths[5*j+i]);
+            interchange(picks[j]);
         });
     }
 
@@ -630,76 +899,115 @@ template<int S> class Search {
         tree.link(b, y, move.lengths[2]);
     }
 
-    // Fit the three insertion lengths as well as the remaining branches.
-    // Commit only on a full-data increase. Non-overlapping NNIs need not
-    // have additive likelihood gains, hence the same check for a batch.
+    // An accepted batch must improve the objective on the entire current
+    // alignment (or on the pilot sample inside a provisional trajectory).
+    // If interactions hurt, retry the leading move in isolation.
     template<class Change>
-    bool attempt(double &current, Change change) {
-        Tree saved = tree;
-        double oldAlpha = alpha;
-        change();
-        tree.orient();
-        double value = fit(6, 0.01);
-        if (value > current + 0.01) {
-            current = value;
-            return true;
+    bool accept(double &current, int stride, int count, Change change) {
+        if (!count) return false;
+        Tree saved=tree;
+        for (int size=count; size>0; size=size>1 ? 1 : 0) {
+            for (int i=0; i<size; ++i) change(i);
+            tree.orient();
+            prepare();
+            double value=evaluate(pruning(false),stride)[0];
+            if (value>current+0.001) {
+                current=value;
+                return true;
+            }
+            tree=saved;
         }
-        tree = std::move(saved);
-        alpha = oldAlpha;
         prepare();
         return false;
     }
 
-    bool nniRound(const Vec &nni, double &current) {
-        std::vector<int> choices;
-        for (size_t k = 0; k < nni.size(); ++k) if (nni[k] > 1e-5) choices.push_back(int(k));
-        if (choices.empty()) return false;
-        std::stable_sort(choices.begin(), choices.end(), [&](int a, int b) { return nni[a] > nni[b]; });
-        auto batch = [&]() {
-            std::vector<bool> busy(tree.mate.size()/3);
-            for (int k : choices) {
-                const int i = tree.order[k/2], v = tree.mate[i];
-                if (busy[i/3] || busy[v/3]) continue;
-                interchange(k);
-                busy[i/3] = busy[v/3] = true;
-            }
-        };
-        if (attempt(current, batch)) return true;
-        return choices.size() > 1 && attempt(current, [&]() { interchange(choices.front()); });
+    std::vector<int> disjoint(const Vec &nni, bool uphill) const {
+        std::vector<int> order;
+        for (int k=0; k<int(tree.order.size()); ++k) if (tree.order[k]/3>=tree.tips) {
+            int pick=2*k+(nni[2*k+1]>nni[2*k]);
+            if (!uphill || nni[pick]>.001) order.push_back(pick);
+        }
+        std::stable_sort(order.begin(),order.end(),[&](int a,int b){return nni[a]>nni[b];});
+        std::vector<bool> busy(tree.mate.size()/3);
+        std::vector<int> chosen;
+        for (int k : order) {
+            int i=tree.order[k/2], v=tree.mate[i];
+            if (busy[i/3] || busy[v/3]) continue;
+            busy[i/3]=busy[v/3]=true;
+            chosen.push_back(k);
+        }
+        return chosen;
     }
 
-    bool sprRound(const Vec &nni, double &current, int radius) {
-        auto moves = paths(nni, radius);
+    // Budget observed states, so gap-rich data receive more patterns.
+    int thin(int target) const { return std::max(1,int(std::ceil(unique*coverage/target))); }
+
+    bool sweep(double &current, int stride, const Vec &nni, int radius, int number) {
+        const int width=int(std::ceil(std::sqrt(tree.tips)));
+        const int screenStride=std::max(stride,thin(std::max(128,8192/width)));
+        auto moves=screen(nni,radius,screenStride,number);
         if (moves.empty()) return false;
-        // Thin only the screening sample, never the acceptance objective.
-        // Bound the work per destination by using O(sqrt(U)) site tiles.
-        const int stride = std::max(1, int(std::sqrt(tiles / 32.0)));
-        scorePaths(moves, stride, false);
-        const double density = std::max(1.0, tree.tips / std::sqrt(double(unique)));
-        const int limit = int(std::ceil(4 * std::sqrt(tree.tips * density)));
-        moves.resize(std::min(moves.size(),size_t(limit)));
-        // Bound cached incident subtrees to 128 MiB, then rescore the
-        // optimized branches on every pattern if this needed a subsample.
-        const double bytes = double(tiles) * moves.size() * sizeof(Junction);
-        const int cacheStride = std::max(1, int(std::ceil(bytes / (128 << 20))));
-        polish(moves, cacheStride);
-        if (cacheStride > 1) scorePaths(moves, 1, true);
-        const int trials = std::min<int>(moves.size(), 1 + int(std::log2(tree.tips)));
-        for (int k = 0; k < trials; ++k) {
-            const auto &m = moves[k];
-            if (m.gain < (cacheStride > 1 ? 0.0 : -Constants::closeLogLkLimit)) break;
-            if (attempt(current, [&]() { regraft(m); })) {
-                log << "G4 SPR distance " << m.path.size() << " LogLk " << current << '\n';
-                return true;
+        int local=std::max(stride,thin(std::max(1024,65536/width)));
+        polish(moves,local,5);
+        if (local!=stride) {
+            if (int(moves.size())>2*width) moves.resize(2*width);
+            polish(moves,stride,0);
+        }
+        std::vector<int> batch;
+        std::vector<bool> busy(tree.mate.size()/3);
+        for (int k=0; k<int(moves.size()); ++k) {
+            const Move &m=moves[k];
+            if (m.gain<=.001) break;
+            std::vector<int> nodes{m.q/3,tree.mate[m.q]/3,tree.mate[next(m.q)]/3,
+                                   tree.mate[prev(m.q)]/3,tree.mate[m.path.back()]/3};
+            for (int i : m.path) nodes.push_back(i/3);
+            if (std::any_of(nodes.begin(),nodes.end(),[&](int i){return busy[i];})) continue;
+            for (int i : nodes) busy[i]=true;
+            batch.push_back(k);
+        }
+        return accept(current,stride,int(batch.size()),[&](int k){regraft(moves[batch[k]]);});
+    }
+
+    double climb(double current, int stride, int nniRounds, int sweeps, int radius) {
+        int changes=0, number=0;
+        while (nniRounds>0 || number<sweeps) {
+            Vec nni=neighbors(nullptr,stride);
+            auto picks=disjoint(nni,true);
+            if (nniRounds>0 && accept(current,stride,int(picks.size()),
+                                      [&](int k){interchange(picks[k]);})) {
+                --nniRounds;
+                ++changes;
+            } else if (number<sweeps && sweep(current,stride,nni,radius,number++)) {
+                ++changes;
+                log << "G4 SPR sweep " << number << " stride " << stride << " LogLk " << current << std::endl;
+            } else if (changes) {
+                current=fit(3,.01,stride);
+                changes=0;
+                continue;
+            } else break;
+            if (changes>=3) {
+                current=fit(3,.01,stride);
+                changes=0;
             }
         }
-        return false;
+        return current;
     }
 
+    void perturb(int trial, int stride) {
+        auto weak=disjoint(neighbors(nullptr,stride),false);
+        int count=std::min(int(weak.size()),int(std::ceil(std::sqrt(tree.tips)/2)));
+        for (int j=0; j<count; ++j) {
+            int k=weak[(j+trial*count/2)%weak.size()];
+            interchange(k^((trial+j)&1));
+            int e=tree.order[k/2];
+            tree.link(e,tree.mate[e],std::max(minLength,.5*tree.length[e]));
+        }
+        tree.orient();
+    }
     // Center the two log-likelihood differences against the incumbent.
     // Original columns are drawn with replacement, then pooled by pattern.
     // Streaming batches bound memory independently of the replicate count.
-    Vec support(int replicates) const {
+    Vec support(int replicates) {
         Vec result(tree.order.size(), -1);
         Vec delta;
         Vec sums = neighbors(replicates ? &delta : nullptr);
@@ -725,21 +1033,27 @@ template<int S> class Search {
                     int col = std::min(model.sites-1, int(knuth_rand()*model.sites));
                     ++counts[size_t(patterns.id[col])*block+r];
                 }
-            #pragma omp parallel for schedule(static)
-            for (int i = 0; i < int(split.size()); ++i) {
-                const int k = split[i];
-                const double gap = -std::max(sums[2*k], sums[2*k+1]);
-                if (gap <= 0) continue;
-                const double *d = delta.data() + size_t(i)*2*unique;
-                double a[block] = {}, b[block] = {};
-                for (int p = 0; p < unique; ++p) {
-                    #pragma omp simd
-                    for (int r = 0; r < block; ++r) {
-                        double w = counts[size_t(p)*block+r];
-                        a[r] += d[p]*w;
-                        b[r] += d[unique+p]*w;
+            Vec draws(split.size()*2*block);
+#if USE_CUDA
+            if (gpu) gpu->bootstrap(int(split.size()),first ? nullptr : delta.data(),counts.data(),block,draws.data());
+            else
+#endif
+            {
+                #pragma omp parallel for schedule(static)
+                for (int i=0; i<int(split.size())*2; ++i) {
+                    const double *d=delta.data()+size_t(i)*unique;
+                    double *out=draws.data()+i*block;
+                    for (int p=0; p<unique; ++p) {
+                        #pragma omp simd
+                        for (int r=0; r<block; ++r) out[r]+=d[p]*counts[size_t(p)*block+r];
                     }
                 }
+            }
+            for (int i=0; i<int(split.size()); ++i) {
+                const int k=split[i];
+                const double gap=-std::max(sums[2*k],sums[2*k+1]);
+                if (gap<=0) continue;
+                const double *a=draws.data()+2*i*block, *b=a+block;
                 for (int r = 0; r < size; ++r) {
                     double x = a[r] - sums[2*k], y = b[r] - sums[2*k+1];
                     const double high = std::max(x,y), low = std::min(x,y);
@@ -755,29 +1069,89 @@ public:
     Search(GammaTree &in, std::ostream &out) :
             model(in), tree(in), patterns(in), log(out), transition(tree.order.size()),
             matrixId(tree.mate.size()), unique(patterns.weight.size()), tiles((unique+lanes-1)/lanes) {
+        size_t observed=0;
+        for (const auto &row : patterns.code)
+            observed+=std::count_if(row.begin(),row.end(),[](unsigned char x){return x<S;});
+        // With sampled cuts, spend the saved work on observed patterns.
+        coverage=tree.tips<=GammaTree::fullWalkLimit(S) ? 1.0 :
+                 double(observed)/(unique*double(tree.tips));
         P q;
-        matrix(q, 0, true);
-        for (int i = 0; i < S; ++i) std::copy_n(q.a[0][i], S, generator[i]);
+        matrix(q,0,true);
+        std::copy_n(model.frequency,S,kernel.pi);
+        for (int i=0; i<S; ++i) std::copy_n(q.a[0][i],S,kernel.q[i]);
+#if USE_CUDA
+        if (model.cuda) gpu.reset(new Device<S>(patterns.code,patterns.weight));
+#endif
     }
 
     void run(int rounds, int radius, int replicates) {
-        const auto precision = log.precision();
+        const auto precision=log.precision();
         log << "G4 patterns " << unique << "/" << model.sites << std::setprecision(12) << std::endl;
-        double current = fit(12, 0.01);
-        log << "G4 initial LogLk " << current << " alpha " << alpha << std::endl;
-        for (int r = 0; r < rounds; ++r) {
-            Vec nni = neighbors();
-            if (nniRound(nni, current)) {
-                log << "G4 NNI LogLk " << current << std::endl;
-            } else if (radius == 0 || !sprRound(nni, current, radius)) break;
+        int n=tree.tips;
+        const double work=double(n)*unique*S*S;
+        const int trials=std::min(3,int(std::ceil(std::sqrt(4e7/work))));
+        const int pilot=thin(std::max(4096,int(131072/std::sqrt(n))));
+        int sweeps=radius && rounds ? std::min(rounds,2+trials) : 0;
+        double current=fit(9,.01,pilot);
+        log << "G4 initial LogLk " << current << " alpha " << alpha << " stride " << pilot << std::endl;
+        if (sweeps && double(n)*n<=4e8/(S*S)) {
+            Tree old=tree;
+            double shape=alpha;
+            tree=distanceStart();
+            double alternate=fit(8,.01,pilot);
+            alternate=climb(alternate,pilot,2,0,radius);
+            log << "G4 BioNJ LogLk " << alternate << std::endl;
+            Tree other=std::move(tree);
+            double otherShape=alpha;
+            tree=std::move(old);
+            alpha=shape;
+            prepare();
+            current=climb(current,pilot,2,0,radius);
+            if (alternate>current) {
+                tree=std::move(other);
+                alpha=otherShape;
+                current=alternate;
+                prepare();
+            }
         }
-        current = fit(18, 0.001);
+        current=climb(current,pilot,rounds,sweeps,radius);
+        if (pilot>1) {
+            current=fit(5,.01);
+            current=climb(current,1,rounds,sweeps ? 2 : 0,radius);
+        }
+        current=fit(5,.005);
+        for (int j=0; j<rounds; ++j) {
+            if (!refineSplits(current,1)) {
+                // Exchange breadth for depth before declaring a local
+                // optimum on a pilot-ranked set of alternative splits.
+                if (thin(std::max(4096,196608/int(std::ceil(std::sqrt(n)))))==1 ||
+                    !refineSplits(current,1,true)) break;
+            }
+            log << "G4 five-branch NNI LogLk " << current << std::endl;
+        }
+        log << "G4 incumbent LogLk " << current << std::endl;
+        for (int t=0; sweeps && t<trials; ++t) {
+            Tree saved=tree;
+            double shape=alpha;
+            perturb(t,1);
+            double other=fit(2,.01);
+            other=climb(other,1,std::min(4,rounds),1,radius);
+            other=fit(2,.01);
+            log << "G4 perturbation " << t+1 << " LogLk " << other << std::endl;
+            if (other>current+.001) current=other;
+            else {
+                tree=std::move(saved);
+                alpha=shape;
+                prepare();
+            }
+        }
+        current=fit(6,.001);
         log << "G4 final LogLk " << current << " alpha " << alpha << std::setprecision(precision) << std::endl;
-        Vec sh = support(replicates);
+        Vec sh=support(replicates);
         model.edges.clear();
-        for (size_t k = 0; k < tree.order.size(); ++k) {
-            int i = tree.order[k];
-            model.edges.push_back({i/3, tree.mate[i]/3, tree.length[i], sh[k]});
+        for (size_t k=0; k<tree.order.size(); ++k) {
+            int i=tree.order[k];
+            model.edges.push_back({i/3,tree.mate[i]/3,tree.length[i],sh[k]});
         }
     }
 };
