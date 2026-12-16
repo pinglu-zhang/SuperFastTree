@@ -22,7 +22,7 @@ template<int S> struct Batch {
         return (pos/8)*8*stride+pos%8;
     }
     __device__ double *clv(int slot, int j) const {
-        return messages+size_t(slot)*(4*S+1)*width+j;
+        return messages+size_t(slot)*(4*S+4)*width+j;
     }
     __device__ int tip(int i, int j) const {
         return codes[size_t(i)*unique+pattern(j)];
@@ -48,12 +48,12 @@ __global__ void propagate(Batch<S> b, const Send *work, int count) {
         for (int c=0; c<4; ++c)
             for (int i=0; i<S; ++i)
                 out[(c*S+i)*w]=code<S ? p.a[c][i][code] : 1;
-        out[4*S*w]=0;
+        for (int c=0; c<4; ++c) out[(4*S+c)*w]=0;
         return;
     }
     const double *x=b.clv(op.a,j), *y=b.clv(op.b<0 ? op.a : op.b,j);
-    double exp=x[4*S*w]+(op.b<0 ? 0 : y[4*S*w]), hi=0;
     for (int c=0; c<4; ++c) {
+        double hi=0;
         double v[S];
         #pragma unroll
         for (int k=0; k<S; ++k) v[k]=x[(c*S+k)*w]*(op.b<0 ? 1 : y[(c*S+k)*w]);
@@ -64,12 +64,23 @@ __global__ void propagate(Batch<S> b, const Send *work, int count) {
             out[(c*S+i)*w]=sum;
             hi=fmax(hi,sum);
         }
+        int e=shifts(hi);
+        if (e)
+            for (int i=0; i<S; ++i) out[(c*S+i)*w]*=scale(e);
+        int h=(4*S+c)*w;
+        out[h]=x[h]+(op.b<0 ? 0 : y[h])+e;
     }
-    if (hi<0x1p-256) {
-        exp+=1;
-        for (int i=0; i<4*S; ++i) out[i*w]*=0x1p256;
+}
+
+template<int S>
+__device__ int mixture(int w, int exp[4], const double *x, const double *y,
+                       const double *z, const double *d=nullptr) {
+    #pragma unroll
+    for (int c=0; c<4; ++c) {
+        int h=(4*S+c)*w;
+        exp[c]=int(x[h]+y[h]+z[h]+(d ? d[h] : 0));
     }
-    out[4*S*w]=exp;
+    return min(min(exp[0],exp[1]),min(exp[2],exp[3]));
 }
 
 template<int S>
@@ -79,14 +90,17 @@ __global__ void likelihood(Batch<S> b, const Score *scores, int count) {
     const Score op=scores[rowIndex()];
     const double *x=b.clv(op.a,j), *y=b.clv(op.b,j), *z=b.clv(op.c,j);
     const double *d=op.d<0 ? nullptr : b.clv(op.d,j);
+    int exp[4];
+    int common=mixture<S>(b.width,exp,x,y,z,d);
     double sum=0;
-    for (int k=0; k<4*S; ++k) {
-        int h=k*b.width;
-        sum+=b.model->pi[k%S]*x[h]*y[h]*z[h]*(d ? d[h] : 1);
+    for (int c=0; c<4; ++c) {
+        double r=scale(common-exp[c]);
+        for (int i=0; i<S; ++i) {
+            int h=(c*S+i)*b.width;
+            sum+=b.model->pi[i]*x[h]*y[h]*z[h]*(d ? d[h] : 1)*r;
+        }
     }
-    int h=4*S*b.width;
-    b.raw[size_t(rowIndex())*b.width+j]=deterministic_log(.25*sum)-
-        logScale*(x[h]+y[h]+z[h]+(d ? d[h] : 0));
+    b.raw[size_t(rowIndex())*b.width+j]=deterministic_log(.25*sum)-logScale*common;
 }
 
 template<int S>
@@ -96,8 +110,11 @@ __global__ void differentiate(Batch<S> b, const Derivative *ops, int first, int 
     const Derivative op=ops[rowIndex()];
     const double *x=b.clv(op.a,j), *y=b.clv(op.b,j), *z=b.clv(op.c,j);
     const int code=op.tip<0 ? -1 : b.tip(op.tip,j);
+    int exp[4];
+    int common=mixture<S>(b.width,exp,x,y,z);
     double den=0, num=0, shape=0;
     for (int c=0; c<4; ++c) {
+        double r=scale(common-exp[c]);
         double a[S];
         #pragma unroll
         for (int k=0; k<S; ++k) a[k]=x[(c*S+k)*b.width];
@@ -112,11 +129,11 @@ __global__ void differentiate(Batch<S> b, const Derivative *ops, int first, int 
             }
             const int h=(c*S+i)*b.width;
             const double rest=b.model->pi[i]*y[h]*z[h];
-            den+=a[i]*rest;
+            den+=a[i]*rest*r;
             g+=change*rest;
         }
-        num+=b.model->rate[c]*g;
-        shape+=b.model->dr[c]*g;
+        num+=b.model->rate[c]*g*r;
+        shape+=b.model->dr[c]*g*r;
     }
     size_t offset=size_t(first+2*rowIndex())*b.width+j;
     b.raw[offset]=num/den;
@@ -220,10 +237,10 @@ void Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     State &s=*state;
     auto &stream=s.stream;
     const int rows=plan.rows(), scores=int(plan.scores.size());
-    const size_t perSite=size_t(plan.slots)*(4*S+1)+rows+(delta ? scores : 0);
+    const size_t perSite=size_t(plan.slots)*(4*S+4)+rows+(delta ? scores : 0);
     int blocks=std::max<size_t>(1,s.capacity/(perSite*sizeof(double)*group));
     int width=std::min(blocks,(samples+group-1)/group)*group;
-    size_t entries=size_t(plan.slots)*(4*S+1)*width;
+    size_t entries=size_t(plan.slots)*(4*S+4)*width;
     const bool reuse=plan.prefix && s.version==version && stride==s.cachedStride &&
                      width==s.cachedWidth && s.clv.memory && entries<=s.clv.memory->size();
     s.version=plan.prefix && width>=samples ? version : 0;
