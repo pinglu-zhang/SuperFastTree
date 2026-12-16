@@ -14,6 +14,72 @@ void require(bool ok, const char *what) {
     if (!ok) throw std::runtime_error(what);
 }
 
+
+// Three large clades with very different levels of variation at the same
+// sites. Compute the fitted JC score by pruning each rate separately with
+// normalization at *every* node, independently of the production scaling.
+void checkLargeTree(GammaTree tree) {
+    const int clade=1024, n=3*clade, sites=9;
+    tree.leaves.clear();
+    tree.edges.clear();
+    tree.sites=sites;
+    tree.root=2*n-3;
+    std::vector<std::array<char,sites>> data(n);
+    for (int i=0; i<n; ++i) {
+        for (int j=0; j<sites; ++j) {
+            int group=(i/clade+j)%3;
+            data[i][j]=group==0 ? j%4 : group==1 ? i%4 : (i/16+j)%4;
+            if ((i+13*j)%29==0) data[i][j]=127;
+        }
+        tree.leaves.push_back(data[i].data());
+    }
+    int parent=n;
+    for (int first=0; first<n; first+=clade) {
+        std::vector<int> level;
+        for (int i=first; i<first+clade; ++i) level.push_back(i);
+        while (level.size()>1) {
+            for (size_t i=0; i<level.size(); i+=2) {
+                tree.edges.push_back({level[i],parent,.35,0});
+                tree.edges.push_back({level[i+1],parent,.35,0});
+                level[i/2]=parent++;
+            }
+            level.resize(level.size()/2);
+        }
+        tree.edges.push_back({level[0],tree.root,.35,0});
+    }
+    require(parent==tree.root,"binary subtree construction");
+    std::ostringstream out;
+    tree.refine(0,0,0,out);
+    auto text=out.str();
+    size_t last=text.find("G4 final LogLk ");
+    require(last!=std::string::npos,"large tree fit");
+    double score=std::stod(text.substr(last+15)), rates[4];
+    gammaMeans(std::stod(text.substr(text.find("alpha ",last)+6)),rates);
+    double expected=0;
+    for (int j=0; j<sites; ++j) {
+        double logp[4]={};
+        for (int c=0; c<4; ++c) {
+            std::vector<std::array<double,4>> v(2*n-2,{{1,1,1,1}});
+            for (int i=0; i<n; ++i)
+                for (int k=0; k<4; ++k) v[i][k]=data[i][j]==k || data[i][j]==127;
+            for (auto e=tree.edges.rbegin(); e!=tree.edges.rend(); ++e) {
+                auto &x=v[e->node];
+                double mean=.25*(x[0]+x[1]+x[2]+x[3]);
+                logp[c]+=std::log(mean);
+                double decay=std::exp(-4*rates[c]*e->length/3);
+                for (int k=0; k<4; ++k)
+                    v[e->parent][k]*=1.+decay*(x[k]/mean-1.);
+            }
+            auto &root=v[tree.root];
+            logp[c]+=std::log(.25*(root[0]+root[1]+root[2]+root[3]));
+        }
+        double high=*std::max_element(logp,logp+4), sum=0;
+        for (double p : logp) sum+=std::exp(p-high);
+        expected+=high+std::log(.25*sum);
+    }
+    require(std::abs(expected-score)<1e-6,"large-tree JC mixture");
+}
+
 int main() {
     require(GammaTree::fits(25000,5000,20), "directional tiles");
     require(!GammaTree::fits(80000,500,20), "bound per-tile memory");
@@ -57,6 +123,7 @@ int main() {
         tree.edges.push_back({i,i < 2 ? 4 : 5,0.1,0});
     }
     tree.edges.push_back({4,5,0.2,0});
+    checkLargeTree(tree);
     std::ostringstream out;
     tree.refine(0,0,0,out);
     auto report = out.str();

@@ -684,9 +684,9 @@ template<int S> class Search {
         struct Visit { int q, in, parent, depth; };
         struct Front {
             double distance;
-            int edge, parent;
+            int edge, parent, tie;
             bool operator<(const Front &b) const {
-                return distance!=b.distance ? distance>b.distance : edge>b.edge;
+                return distance!=b.distance ? distance>b.distance : tie>b.tie;
             }
         };
         const int n=tree.tips;
@@ -706,12 +706,23 @@ template<int S> class Search {
         auto flush=[&]() {
             if (visits.empty()) return;
             Vec value=evaluate(plan,stride);
-            // A cut/direction is never split across batches. Keep its best
-            // vertex before comparing different walks. Neighboring vertices
-            // on the same path must not consume the whole fitting budget.
-            for (int k=0; k<int(visits.size()); ++k) {
-                if (visits[k].parent<0) peaks.push_back(k);
-                else if (value[k+1]>value[peaks.back()+1]) peaks.back()=k;
+            // Complete walks already test the incoming edge at the
+            // preceding vertex. Preserve their ranked alternative exits:
+            // reducing an entire tree to one peak can miss a better fit.
+            // For sampled walks, nominate one vertex per cut/direction
+            // before comparing walks. No walk straddles a batch boundary.
+            if (exhaustive) {
+                peaks.resize(visits.size());
+                std::iota(peaks.begin(),peaks.end(),0);
+                std::stable_sort(peaks.begin(),peaks.end(),[&](int a,int b) {
+                    return value[a+1]>value[b+1];
+                });
+                if (int(peaks.size())>limit) peaks.resize(limit);
+            } else {
+                for (int k=0; k<int(visits.size()); ++k) {
+                    if (visits[k].parent<0) peaks.push_back(k);
+                    else if (value[k+1]>value[peaks.back()+1]) peaks.back()=k;
+                }
             }
             for (int k : peaks) {
                 const Visit &v=visits[k];
@@ -725,7 +736,7 @@ template<int S> class Search {
                 };
                 // A four-way peak can also lie at the far end of the
                 // incoming edge. Test all incident edges except the cut.
-                if (!path.empty()) add(path.back());
+                if (!exhaustive && !path.empty()) add(path.back());
                 for (int x : {next(v.in),prev(v.in)}) {
                     path.push_back(x);
                     add(x);
@@ -733,9 +744,9 @@ template<int S> class Search {
                 }
             }
             std::stable_sort(candidates.begin(),candidates.end(),better);
-            if (int(candidates.size())>3*limit) candidates.resize(3*limit);
+            int capacity=(exhaustive ? 2 : 3)*limit;
+            if (int(candidates.size())>capacity) candidates.resize(capacity);
             visited+=int(visits.size());
-            walks+=int(peaks.size());
             peaks.clear();
             visits.clear();
             plan=pruning();
@@ -755,7 +766,9 @@ template<int S> class Search {
                 // Cap the mass discount so long stems remain expensive.
                 // An explicit SPR length is still a hard hop bound.
                 std::priority_queue<Front> front;
-                front.push({0.,a,-1});
+                ++walks;
+                int ordinal=0;
+                front.push({0.,a,-1,ordinal++});
                 while (budget-- && !front.empty()) {
                     Front f=front.top();
                     front.pop();
@@ -771,7 +784,10 @@ template<int S> class Search {
                     if (depth<radius)
                         for (int exit : {next(in),prev(in)}) if (tree.mate[exit]/3>=n) {
                             double cost=(tree.length[exit]+1./model.sites)/std::min(width,mass[exit]);
-                            front.push({f.distance+cost,exit,k});
+                            // FIFO for complete walks. For partial walks,
+                            // resolve equal costs by stable half-edge ID.
+                            if (exhaustive) front.push({0.,exit,k,ordinal++});
+                            else front.push({f.distance+cost,exit,k,exit});
                         }
                 }
                 if (int(visits.size())>=std::max(2048,4*n)) flush();
@@ -885,7 +901,8 @@ template<int S> class Search {
         std::stable_sort(picks.begin(),picks.end(),[&](int a,int b){return nni[a]>nni[b];});
         int width=int(std::ceil(std::sqrt(tree.tips)));
         int limit=fine ? width : 4*width;
-        if (tree.tips>GammaTree::fullWalkLimit(S) && !fine) {
+        const bool sampled=tree.tips>GammaTree::fullWalkLimit(S);
+        if (sampled && !fine) {
             // Include both alternatives independently whenever their
             // fixed-length likelihood loss is within two log site counts.
             double floor=-2*std::log(weight(stride));
@@ -902,7 +919,8 @@ template<int S> class Search {
                 int e=q[i];
                 // A collapsed central edge gives the same score on all
                 // three topologies and a vanishing sqrt-length gradient.
-                lengths.push_back(i==4 ? std::max(tree.length[e],1./model.sites) : tree.length[e]);
+                bool seed=i==4 && sampled;
+                lengths.push_back(seed ? std::max(tree.length[e],1./model.sites) : tree.length[e]);
                 // Orient the derivative at an internal receiving vertex.
                 int tip=tree.mate[e]/3;
                 original.gradients.push_back({slot(e),slot(next(e)),slot(prev(e)),matrixId[e],
@@ -1008,7 +1026,8 @@ template<int S> class Search {
         const int width=int(std::ceil(std::sqrt(tree.tips)));
         // A larger sample on later partitions reduces the chance that
         // short or sparsely covered moves are missed on every pass.
-        const int target=std::max(256*(number+1),8192/width);
+        const bool sampled=tree.tips>GammaTree::fullWalkLimit(S);
+        const int target=std::max(sampled ? 256*(number+1) : 128,8192/width);
         const int screenStride=std::max(stride,thin(target));
         auto moves=screen(nni,radius,screenStride,number);
         if (moves.empty()) return false;
@@ -1050,7 +1069,7 @@ template<int S> class Search {
                 current=fit(3,.01,stride);
                 changes=0;
                 continue;
-            } else if (number<sweeps) {
+            } else if (number<sweeps && tree.tips>GammaTree::fullWalkLimit(S)) {
                 // A quiet partition does not imply that the other cuts
                 // have been visited.
                 continue;
