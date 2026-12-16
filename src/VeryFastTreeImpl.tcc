@@ -2,6 +2,7 @@
 #include "VeyFastTreeImpl.h"
 #include <sstream>
 #include "NeighbourJoining.h"
+#include "GammaTree.h"
 #include "Utils.h"
 
 #define AbsFastTreeImpl(...) \
@@ -148,6 +149,11 @@ AbsFastTreeImpl(void)::run() {
             int64_t sprRemaining = options.spr;
             int64_t MLnniToDo = (options.MLnni != -1) ? options.MLnni :
                                 (int64_t) (0.5 + 2.0 * std::log(unSeq) / std::log(2));
+            // When every cut can be visited under Gamma4, spend the SPR
+            // budget there. Keep one ME sweep when likelihood cuts are sampled.
+            if (MLnniToDo > 0 && nj.useGammaSearch())
+                sprRemaining = unSeq > GammaTree::fullWalkLimit(options.nCodes) ?
+                               std::min<int64_t>(1,sprRemaining) : 0;
             if (options.verbose > 0) {
                 if (!fpInTree) {
                     log << strformat("Initial topology in %.2f seconds", progressReport.clockDiff()) << std::endl;
@@ -155,7 +161,7 @@ AbsFastTreeImpl(void)::run() {
                 if (options.spr > 0 || nniToDo > 0 || MLnniToDo > 0) {
                     log << strformat("Refining topology: %" PRId64 " rounds ME-NNIs, "
                                      "%d rounds ME-SPRs, %" PRId64 " rounds ML-NNIs",
-                                     nniToDo, options.spr, MLnniToDo) << std::endl;
+                                     nniToDo, int(sprRemaining), MLnniToDo) << std::endl;
                 }
             }
 

@@ -195,7 +195,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
                           "to turn off both min-evo NNIs and SPRs (useful if refining an approximately "
                           "maximum-likelihood tree with further NNIs)")->group(topo);
 
-    app.add_option("-sprlength", options.maxSPRLength, "set the maximum length of a SPR move (default 10)")->
+    app.add_option("-sprlength", options.maxSPRLength, "set the maximum length of a SPR move (default 10 for ME, adaptive for Gamma4)")->
             group(topo);
 
     app.add_option("-mlnni", options.MLnni, "to set the number of rounds of maximum-likelihood NNIs")->
@@ -605,6 +605,7 @@ int main(int argc, char *argv[]) {
     }
 
     CLI11_PARSE(app, argc, argv);
+    if (app.count("-sprlength")) options.gammaSPRLength = options.maxSPRLength;
     if (options.expert) {
         CLI::App app2;
         cli(app2, name, version, flags, options, args);

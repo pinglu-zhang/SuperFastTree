@@ -89,6 +89,7 @@ if (USE_CUDA)
             src/operations/CudaOperations.cu
             src/operations/CudaSupport.cu
             src/operations/CudaLikelihood.cu
+            src/operations/CudaGamma.cu
             src/operations/CudaMinimum.cu
             )
 
@@ -161,7 +162,8 @@ if (USE_CUDA)
     add_executable(cuda_minimum tests/cuda_minimum.cu src/operations/CudaMinimum.cu)
     add_executable(cuda_joining tests/cuda_joining.cu src/operations/CudaOperations.cu)
     add_executable(cuda_quartets tests/cuda_quartets.cpp src/operations/CudaSupport.cu)
-    foreach (unit cuda_likelihood cuda_minimum cuda_joining cuda_quartets cuda_parity)
+    add_executable(cuda_gamma tests/cuda_gamma.cpp src/operations/CudaGamma.cu)
+    foreach (unit cuda_gamma cuda_likelihood cuda_minimum cuda_joining cuda_quartets cuda_parity)
         target_link_libraries(${unit} PRIVATE CUDA::cudart)
         add_test(NAME ${unit} COMMAND ${unit})
         set_tests_properties(${unit} PROPERTIES SKIP_RETURN_CODE 77)
@@ -169,5 +171,9 @@ if (USE_CUDA)
 endif ()
 
 add_executable(gamma_tree tests/gamma_tree.cpp src/GammaTree.cpp src/Knuth.cpp)
-target_link_libraries(gamma_tree PRIVATE OpenMP::OpenMP_CXX)
+target_link_libraries(gamma_tree PRIVATE OpenMP::OpenMP_CXX ${LIBRARIES})
+if (USE_CUDA)
+    target_sources(gamma_tree PRIVATE src/operations/CudaGamma.cu)
+    target_link_libraries(gamma_tree PRIVATE CUDA::cudart)
+endif ()
 add_test(NAME gamma_tree COMMAND gamma_tree)

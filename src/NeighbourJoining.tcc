@@ -351,6 +351,7 @@ AbsNeighbourJoining(void)::refineGamma(int rounds, SplitCount &splits) {
     }
     const auto &model = transmat ? transmat : jc;
     GammaTree tree;
+    tree.cuda = options.extension == "CUDA";
     tree.states = options.nCodes;
     tree.root = int(root);
     tree.sites = int(nPos);
@@ -362,17 +363,9 @@ AbsNeighbourJoining(void)::refineGamma(int rounds, SplitCount &splits) {
     for (int i = 0; i < nSeqs; ++i) tree.leaves.push_back(profiles[i].codes);
     for (int i = 0; i < maxnode; ++i)
         if (i != root) tree.edges.push_back({i, int(parent[i]), branchlength[i], -1});
-    // Allow up to one search phase per rate class for compact problems.
-    // Beyond the insertion cache budget, scale down with the square root
-    // of the directional likelihood volume, retaining the usual NNI budget.
-    if (options.MLnni < 0) {
-        const double bytes = 2.0 * tree.edges.size() * nPos * 4 * options.nCodes * sizeof(double);
-        const double extra = std::min(4.0, std::max(1.0, 4 * std::sqrt((128 << 20) / bytes)));
-        rounds = int(std::ceil(rounds * extra));
-    }
     std::ostringstream quiet;
     std::ostream &report = options.verbose || !options.logFileName.empty() ? log : quiet;
-    tree.refine(rounds, options.spr ? options.maxSPRLength : 0, options.nBootstrap, report);
+    tree.refine(rounds, options.spr ? options.gammaSPRLength : 0, options.nBootstrap, report);
     for (int i = 0; i < maxnode; ++i) child[i].nChild = 0;
     for (const auto &e : tree.edges) {
         auto &c = child[e.parent];
