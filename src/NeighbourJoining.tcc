@@ -1,5 +1,6 @@
 
 #include "NeighbourJoining.h"
+#include "GammaTree.h"
 #include "operations/DeterministicExp20.h"
 #include "operations/Brent.h"
 #include "operations/SiteProduct.h"
@@ -325,6 +326,66 @@ AbsNeighbourJoining(double)::totalLen() {
         total_len += std::fabs(branchlength[iNode]);
     }
     return total_len;
+}
+
+// Reserve the full directional search for trees where even a dense
+// all-pairs joining scan (sum of m^2) fits the operation count of one
+// four-class pruning pass. Larger trees keep the bounded CAT frontier.
+AbsNeighbourJoining(bool)::useGammaSearch() const {
+    return options.gammaLogLk && options.nRateCats > 1 && !options.fastest &&
+           !options.diskComputing && !nCons && nSeqs > 3 &&
+           double(nSeqs) * nSeqs / 3 <= 4.0 * options.nCodes * options.nCodes * nPos;
+}
+
+AbsNeighbourJoining(void)::refineGamma(int rounds, SplitCount &splits) {
+    PhaseTimer timer(timing.ml_nni);
+    if (options.nCodes == 4 && options.bUseGtr && !options.bUseGtrRates) {
+        for (int i = 0; i < maxnode; ++i)
+            branchlength[i] = std::max<double>(branchlength[i], options.MLMinBranchLength);
+        setMLGtr(options.bUseGtrFreq ? options.gtrfreq : nullptr);
+    }
+    TransitionMatrix<Precision, op_t::ALIGNMENT> jc;
+    if (!transmat) {
+        double freq[] = {0.25, 0.25, 0.25, 0.25}, exchange[] = {1,1,1,1,1,1};
+        jc.createGTR(options, exchange, freq);
+    }
+    const auto &model = transmat ? transmat : jc;
+    GammaTree tree;
+    tree.states = options.nCodes;
+    tree.root = int(root);
+    tree.sites = int(nPos);
+    for (int i = 0; i < tree.states; ++i) {
+        tree.frequency[i] = model.stat[i];
+        tree.eigenvalue[i] = model.eigenval[i];
+        std::copy_n(model.codeFreq[i], tree.states, tree.basis[i]);
+    }
+    for (int i = 0; i < nSeqs; ++i) tree.leaves.push_back(profiles[i].codes);
+    for (int i = 0; i < maxnode; ++i)
+        if (i != root) tree.edges.push_back({i, int(parent[i]), branchlength[i], -1});
+    // Allow up to one search phase per rate class for compact problems.
+    // Beyond the insertion cache budget, scale down with the square root
+    // of the directional likelihood volume, retaining the usual NNI budget.
+    if (options.MLnni < 0) {
+        const double bytes = 2.0 * tree.edges.size() * nPos * 4 * options.nCodes * sizeof(double);
+        const double extra = std::min(4.0, std::max(1.0, 4 * std::sqrt((128 << 20) / bytes)));
+        rounds = int(std::ceil(rounds * extra));
+    }
+    std::ostringstream quiet;
+    std::ostream &report = options.verbose || !options.logFileName.empty() ? log : quiet;
+    tree.refine(rounds, options.spr ? options.maxSPRLength : 0, options.nBootstrap, report);
+    for (int i = 0; i < maxnode; ++i) child[i].nChild = 0;
+    for (const auto &e : tree.edges) {
+        auto &c = child[e.parent];
+        c.child[c.nChild++] = e.node;
+        parent[e.node] = e.parent;
+        branchlength[e.node] = e.length;
+        support[e.node] = e.support;
+    }
+    splits.nSplits = nSeqs - 3;
+    splits.nBadSplits = tree.badSplits;
+    splits.dWorstDeltaUnconstrained = tree.worstDelta;
+    // The terminal reporting pass retains the existing rate grid.
+    rates.reset(options.nRateCats, nPos);
 }
 
 AbsNeighbourJoining(void)::branchlengthScale() {
@@ -5725,7 +5786,7 @@ AbsNeighbourJoining(inline double)::traverseTreeLogLk(int64_t node, double *site
 
 AbsNeighbourJoining(double)::treeLogLk(double site_loglk[]) {
 #if USE_CUDA
-    if (deviceML && !site_loglk && nPos + 40 * rates.rates.size() + 1 <= 6144) {
+    if (deviceML && !site_loglk && 40 * rates.rates.size() <= 6144) {
         const std::vector<double> cat(rates.rates.begin(), rates.rates.end());
         return likelihood->logLikelihood(cudaBranches(), cat.data(), cat.size(), rates.ratecat.data());
     }
@@ -7675,9 +7736,9 @@ AbsNeighbourJoining(void)::testSplitsML(SplitCount &splitcount) {
     std::vector<int> slots, freeSlots;
     if (options.extension == "CUDA" && options.nBootstrap > 0) {
         gpuSupport.reset(new CudaSupport(bootCounts.data(), nPos, options.nBootstrap, capacity));
-        // CUDA blocks keep both rate tables and the ordered terms in shared memory.
+        // Only the two rate tables must fit in shared memory.
         if (sizeof(numeric_t) == sizeof(double) && options.nCodes == 20 && transmat && !options.fastexp
-            && nCons == 0 && options.verbose <= 1 && nPos + 40 * rates.rates.size() + 1 <= 6144) {
+            && nCons == 0 && options.verbose <= 1 && 40 * rates.rates.size() <= 6144) {
             // Smaller-first traversal carries at most one unfinished sibling
             // per bit of the subtree size across a batch boundary.
             const int upCapacity = capacity + 8 * sizeof(total);

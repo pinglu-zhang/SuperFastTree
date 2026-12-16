@@ -222,7 +222,11 @@ AbsFastTreeImpl(void)::run() {
 
             typename decltype(nj)::SplitCount splitcount = {0, 0, 0, 0, 0.0, 0.0};
 
-            if (MLnniToDo > 0 || options.MLlen) {
+            if (MLnniToDo > 0 && nj.useGammaSearch()) {
+                nj.refineGamma(int(MLnniToDo), splitcount);
+                nj.logTree("ML_Gamma", 0, aln.names, unique);
+                nj.branchlengthScale();
+            } else if (MLnniToDo > 0 || options.MLlen) {
                 bool warn_len =
                         total_len / nj.getMaxnode() < 0.001 && options.MLMinBranchLengthTolerance > 1.0 / aln.nPos;
                 bool warn = warn_len || (total_len / nj.getMaxnode() < 0.001 && aln.nPos >= 10000);

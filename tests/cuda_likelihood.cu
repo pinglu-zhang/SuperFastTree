@@ -9,7 +9,7 @@
 using namespace veryfasttree;
 
 namespace {
-constexpr int n = 8, sites = 389, cats = 20;
+constexpr int n = 8, sites = 7043, cats = 20;
 constexpr double minimum = 2.5e-9;
 
 void compare(double cpu, double gpu, int node, int pos, int component) {
@@ -143,9 +143,26 @@ int verify(size_t profileBytes) {
     return 0;
 }
 
+// A dense profile just beyond the 65535-block limit on the y axis.
+// Round-trip through the indexed transfer path used by the host collar.
+void wideTransfer() {
+    const int width = 65535 * 128 / 20 + 19;
+    std::vector<char> leaf(width, 0);
+    std::vector<const char *> codes(4, leaf.data());
+    CudaModel model = {};
+    CudaLikelihood engine(4, width, 1, minimum, model, codes);
+    const int node = 4;
+    for (int i = 0; i < width * 20; ++i) engine.stage()[i] = i + 0.25;
+    engine.transfer(&node, 1, true);
+    std::fill_n(engine.stage(), width * 20, -1.0);
+    engine.transfer(&node, 1, false);
+    for (int i = 0; i < width * 20; ++i) compare(i + 0.25, engine.stage()[i], node, i/20, i%20);
+}
+
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    wideTransfer();
     const size_t row = sites * 20 * sizeof(double);
     // Fourteen profile rows force a batch of three rates. Two force
     // site tiling and split the noncontiguous transfer across both banks.

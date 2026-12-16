@@ -59,13 +59,13 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     // The frontier is fixed by the topology, independent of OpenMP.
     if (cuts.size() < 16) return false;
     if (ml) {
-        if (!transmat || options.fastexp || nPos + 40 * rates.rates.size() + 1 > 6144) return false;
+        if (!transmat || options.fastexp || 40 * rates.rates.size() > 6144) return false;
         // Each wave needs a dependent round trip, even when a single cut
         // remains. Estimate its useful width from the unpruned subtrees.
         // Choose the backend before allocating ancestor slots so a change
         // of backend never discards a live up-profile after a swap.
         const size_t minWidth = std::max(16, 8 * options.threads);
-        if (cuts.size() < minWidth) return false;
+        if (cuts.size() < minWidth || cuts.size() > size_t(quartetBatchLimit())) return false;
         // A pruned round with a resident tree only exchanges the collar.
         // Switching to CPU here would download every stale profile and
         // upload the entire tree on the next unpruned round.

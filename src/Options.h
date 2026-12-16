@@ -55,7 +55,7 @@ namespace veryfasttree {
         /* Changes of less than this in tree-length are discounted for purposes of identifying fixed subtrees */
         double MEMinDelta = 1.0e-4;
         bool fastNNI = true;
-        /* compute gamma likelihood without reoptimizing branch lengths? */
+        /* enable gamma search and final likelihood reporting */
         bool gammaLogLk = false;
         /* Rounds of optimization of branch lengths; 1 means do 2nd round only if close */
         int mlAccuracy = 1;

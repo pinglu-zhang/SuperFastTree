@@ -66,6 +66,8 @@ set(SOURCE_FILES
         src/TransitionMatrix.tcc
         src/TransitionMatrix.h
         src/NeighbourJoining.tcc
+        src/GammaTree.h
+        src/GammaTree.cpp
         src/NeighbourJoining.h
         src/Alignment.cpp
         src/Alignment.h
@@ -165,3 +167,7 @@ if (USE_CUDA)
         set_tests_properties(${unit} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach ()
 endif ()
+
+add_executable(gamma_tree tests/gamma_tree.cpp src/GammaTree.cpp src/Knuth.cpp)
+target_link_libraries(gamma_tree PRIVATE OpenMP::OpenMP_CXX)
+add_test(NAME gamma_tree COMMAND gamma_tree)

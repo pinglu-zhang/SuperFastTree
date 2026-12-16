@@ -7,6 +7,11 @@ namespace veryfasttree {
 namespace {
 constexpr int block = 128;
 
+// Independent site strips expose parallelism even at the last tree level.
+inline int strips(int sites) {
+    return std::min(65535, (sites + 8 * block - 1) / (8 * block));
+}
+
 // One block per (internal node, rate). Uniform sweeps share 60 exponentials
 // across all sites. A CAT recomputation shares one 40-value table per rate.
 template<bool Sweep>
@@ -29,7 +34,7 @@ __global__ void level(CudaTree tree, const CudaBranch *branches, const double *r
         table[i] = deterministic_exp((x < minimum ? minimum : x) * m.eigen[i % 20]);
     }
     __syncthreads();
-    for (int pos = threadIdx.x; pos < tree.sites; pos += blockDim.x) {
+    for (int pos = blockIdx.z * blockDim.x + threadIdx.x; pos < tree.sites; pos += gridDim.z * blockDim.x) {
         const double *a = tree.get(branch.a, pos, codeStride);
         const double *b = tree.get(branch.b, pos, codeStride);
         const bool gap = !a && !b;
@@ -80,34 +85,40 @@ __global__ void branchLogLk(CudaTree tree, const CudaBranch *branches, const dou
         exp[i] = deterministic_exp(fmax(b.lenPair * rates[i / 20], minimum) * tree.model->eigen[i % 20]);
     }
     __syncthreads();
+    // Carry the ordered product between tiles. A reduction of independent
+    // tile scores would change both the rounding and the rescaling points.
     double *terms = exp + 20 * cats;
-    for (int p = threadIdx.x; p < tree.sites; p += blockDim.x) {
-        const double *a = tree.get(b.a, p, tree.sites), *c = tree.get(b.b, p, tree.sites);
-        const double *gap = tree.model->freq[20];
-        terms[p] = !a && !c ? 1.0 : dot20(exp + 20 * ratecat[p], a ? a : gap, c ? c : gap);
-    }
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        double lk = 1.0, loglk = 0.0;
-        for (int p = 0; p < tree.sites; ++p) {
-            lk *= terms[p];
-            while (lk < Constants::LkUnderflow) {
-                lk *= Constants::LkUnderflowInv;
-                loglk -= Constants::LogLkUnderflow;
-            }
-            while (lk > Constants::LkUnderflowInv) {
-                lk *= Constants::LkUnderflow;
-                loglk += Constants::LogLkUnderflow;
+    double lk = 1.0, loglk = 0.0;
+    for (int start = 0; start < tree.sites; start += block) {
+        const int pos = start + threadIdx.x;
+        if (pos < tree.sites) {
+            const double *a = tree.get(b.a, pos, tree.sites), *c = tree.get(b.b, pos, tree.sites);
+            const double *gap = tree.model->freq[20];
+            terms[threadIdx.x] = !a && !c ? 1.0 : dot20(exp + 20 * ratecat[pos], a ? a : gap, c ? c : gap);
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            for (int p = 0; p < block && start + p < tree.sites; ++p) {
+                lk *= terms[p];
+                while (lk < Constants::LkUnderflow) {
+                    lk *= Constants::LkUnderflowInv;
+                    loglk -= Constants::LogLkUnderflow;
+                }
+                while (lk > Constants::LkUnderflowInv) {
+                    lk *= Constants::LkUnderflow;
+                    loglk += Constants::LogLkUnderflow;
+                }
             }
         }
-        scores[blockIdx.x] = loglk + deterministic_log(lk);
+        __syncthreads();
     }
+    if (threadIdx.x == 0) scores[blockIdx.x] = loglk + deterministic_log(lk);
 }
 
 template<bool Upload>
 __global__ void copyProfiles(CudaTree tree, const int *nodes, double *buffer) {
     const size_t stride = size_t(tree.sites) * 20;
-    const size_t i = blockIdx.y * blockDim.x + threadIdx.x;
+    const size_t i = (size_t(blockIdx.z) * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x;
     if (i >= stride) return;
     double &profile = tree.profile(nodes[blockIdx.x], 0)[i];
     double &staged = buffer[blockIdx.x * stride + i];
@@ -244,7 +255,8 @@ void CudaLikelihood::transfer(const int *ids, int nodes, bool upload) {
     auto &s = *storage;
     const size_t stride = size_t(s.sites) * 20;
     s.stream.upload(s.ids.data(), ids, nodes);
-    const dim3 grid(nodes, (stride + block - 1) / block);
+    const size_t blocks = (stride + block - 1) / block;
+    const dim3 grid(nodes, std::min<size_t>(65535, blocks), (blocks + 65534) / 65535);
     if (upload) {
         s.stream.upload(s.packed.data(), stage(), nodes * stride);
         copyProfiles<true><<<grid, block, 0, s.stream>>>(s.tree, s.ids.data(), s.packed.data());
@@ -268,10 +280,10 @@ double CudaLikelihood::logLikelihood(const std::vector<CudaBranch> &postorder, c
     s.stream.upload(s.assignments.data(), ratecat, s.sites);
     // The final three-way pair alone needs a fresh posterior.
     if (root.third >= 0)
-        level<false><<<1, block, 40 * count * sizeof(double), s.stream>>>(
+        level<false><<<dim3(1, 1, strips(s.sites)), block, 40 * count * sizeof(double), s.stream>>>(
             s.tree, s.branches.data() + rows - 2, s.categories.data(), count, s.assignments.data(),
             s.minimum, nullptr, s.sites);
-    branchLogLk<<<rows, block, (20 * count + s.sites) * sizeof(double), s.stream>>>(
+    branchLogLk<<<rows, block, (20 * count + block) * sizeof(double), s.stream>>>(
         s.tree, s.branches.data(), s.categories.data(), count, s.assignments.data(), s.minimum, s.scores.data());
     std::vector<double> scores(rows);
     s.stream.download(scores.data(), s.scores.data(), rows);
@@ -294,7 +306,7 @@ void CudaLikelihood::sweep(const std::vector<CudaBranch> &postorder, const doubl
             const int size = std::min(count - first, s.layout.batch);
             int start = 0;
             for (int end : s.ends) {
-                level<true><<<dim3(end - start, size), block, 80 * sizeof(double), s.stream>>>(
+                level<true><<<dim3(end - start, size, strips(tree.sites)), block, 80 * sizeof(double), s.stream>>>(
                     tree, s.branches.data() + start, s.categories.data() + first, 1, nullptr,
                     s.minimum, rows, s.sites);
                 start = end;
@@ -317,7 +329,7 @@ bool CudaLikelihood::recompute(const std::vector<CudaBranch> &postorder, const d
     s.stream.upload(s.assignments.data(), ratecat, s.sites);
     int start = 0;
     for (int end : s.ends) {
-        level<false><<<end - start, block, shared, s.stream>>>(
+        level<false><<<dim3(end - start, 1, strips(s.sites)), block, shared, s.stream>>>(
             s.tree, s.branches.data() + start, s.categories.data(), count, s.assignments.data(),
             s.minimum, nullptr, s.sites);
         start = end;
