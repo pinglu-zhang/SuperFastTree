@@ -172,9 +172,9 @@ void CudaQuartets::setRates(int n, const double *rate, const int64_t *ratecat) {
     int device, limit;
     cudaCheck(cudaGetDevice(&device));
     cudaCheck(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-    const int cached = 20 * (n + sites) * sizeof(double);
-    s.block.sharedProducts = cached <= limit;
-    s.shared = std::max(40 * n, 20 * n + sites + 1) * sizeof(double);
+    const size_t cached = 20ULL * (n + sites) * sizeof(double);
+    s.block.sharedProducts = cached <= size_t(limit);
+    s.shared = 40 * n * sizeof(double);
     if (s.block.sharedProducts && cached > 48 * 1024) {
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeLengths, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::testCenter, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
@@ -210,7 +210,8 @@ void CudaQuartets::scoreCherries(int count) {
     Storage &s = *buffers;
     s.submit(count);
     const int n = s.block.categories;
-    const size_t shared = std::max(40 * n, 20 * n + s.block.tree.sites + 1) * sizeof(double);
+    const size_t shared = (s.block.sharedProducts ? std::max(40 * n, 20 * n + s.block.tree.sites + 1)
+                                                   : 40 * n) * sizeof(double);
     quartet::scoreCherries<<<count, 128, shared, s.stream>>>(s.block, s.jobs.data());
     s.receive(count);
 }

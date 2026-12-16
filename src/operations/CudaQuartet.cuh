@@ -111,7 +111,9 @@ struct Block {
     __device__ __noinline__ double pair(int a, int b, double length, double *sites = nullptr,
                                         bool first = false) const {
         extern __shared__ double scratch[];
-        double *terms = scratch + categories * 20;
+        // The transposed product bank also holds the ordered one-shot terms.
+        // For wide inputs this bank is in global memory, private to this trial.
+        double *terms = products();
         exponentials(scratch, length);
         __syncthreads();
         double partial = 1.0;

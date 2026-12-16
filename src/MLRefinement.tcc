@@ -170,9 +170,9 @@ AbsNeighbourJoining(void)::tryMLReattachments(const std::vector<NNIStats> &stats
         t.lengths[4] = branchlength[t.v];
     }
 #if USE_CUDA
-    if (deviceML && nPos + 40 * rates.rates.size() + 1 <= 6144) {
+    if (deviceML && 40 * rates.rates.size() <= 6144) {
         // Temporary cherries live after all ancestor slots in the quartet arena.
-        const int width = std::min<size_t>(256, trials.size());
+        const int width = std::min<size_t>(std::min(256, quartetBatchLimit()), trials.size());
         auto &search = cudaQuartets(width, slots + 2 * width);
         auto *jobs = search.jobs();
         for (const auto &level : levels) {

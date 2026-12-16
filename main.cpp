@@ -285,9 +285,8 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_flag_function("-gamma", [&options](size_t) {
                               options.gammaLogLk = true;
                           },
-                          "after the final round of optimizing branch lengths with the CAT model, report the likelihood"
-                          " under the discrete gamma model with the same number of categories. superFastTree uses the same"
-                          " branch lengths but optimizes the gamma shape parameter and the scale of the lengths. "
+                          "use discrete Gamma4 topology and length search for compact unconstrained trees. "
+                          "Large trees retain CAT search. Report the final gamma likelihood on the CAT rate grid. "
                           "The final tree will have rescaled lengths. Used with -log, this also generates per-site"
                           " likelihoods for use with CONSEL, see GammaLogToPaup.pl and documentation on the FastTree/VeryFastTree"
                           " web site.")->group(model);
@@ -569,8 +568,7 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
     app.get_option("-cat")->description("to specify the number of rate categories of sites (default 20)"
                                         " or -nocat to use constant rates")->
             type_name("n")->group(common);
-    app.get_option("-gamma")->description("after optimizing the tree under the CAT approximation, rescale the lengths"
-                                          " to optimize the Gamma20 likelihood")->group(common);
+    app.get_option("-gamma")->description("use Gamma4 search for compact trees and optimize final gamma scaling")->group(common);
     app.get_option("-constraints")->description(
             "to constrain the topology search constraintAlignment should have 1s or 0s to indicates splits")->
             type_name("constraintAlignment")->group(common);

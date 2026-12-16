@@ -146,6 +146,8 @@ namespace veryfasttree {
 
         double totalLen();
 
+        bool useGammaSearch() const;
+        void refineGamma(int rounds, SplitCount &splits);
         void branchlengthScale();
 
         const std::vector<Precision, typename op_t::Allocator> &getBranchlength();
@@ -392,6 +394,12 @@ namespace veryfasttree {
         int64_t nSeqs;
         int64_t nPos;
         int64_t nCodeSize;
+
+        // One job uses 16 dense protein profiles, including all three trial
+        // topologies. Retain at least one job for a wider-than-budget row.
+        int quartetBatchLimit() const {
+            return int(std::max<int64_t>(1, (1LL << 30) / (16 * 20 * sizeof(double) * nPos)));
+        }
         DistanceMatrix<Precision, op_t::ALIGNMENT> &distanceMatrix; /* a ref, not set if using %identity distance */
         TransitionMatrix<Precision, op_t::ALIGNMENT> &transmat; /* a ref, not set for Jukes-Cantor */
         /* Topological constraints are represented for each sequence as binary characters
