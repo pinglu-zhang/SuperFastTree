@@ -79,11 +79,11 @@ python3 "$s/panel.py" "$x/v6" "$x/v6-runs" CUDA bac120
 python3 "$E/collect_runs.py" "$x" gpu3 v6 base trial/v4/rvmt5T trial/v5/rvmt5T lp161_base trial/lp161 > "$x/gpu3.jsonl"
 ```
 
-To record bac120 landmarks, run [landmarks.sh](landmarks.sh) with the run directory and the live panel PID as arguments once the inference has opened its stderr log. It timestamps new lines using the latest sample in the memory trace. Delivery and sampling each have about 0.2 s granularity. Differences of these landmarks are approximate. The measured phases come from the executable. The Stage 5 `ml_nni` timer includes CAT refinement and G4 search.
+To record bac120 landmarks, run [landmarks.sh](landmarks.sh) with the run directory and the live panel PID as arguments once the inference has opened its stderr log. It timestamps new lines using the latest sample in the memory trace. Delivery and sampling each have about 0.2 s granularity. Differences of these landmarks are approximate. For the final run, start `python3 "$E/activity.py" "$x/v6-runs/bac120/CUDA/16" > "$x/activity.tsv"` alongside the panel invocation. It finds the exact inference command, samples total GPU activity and memory every five seconds, and measures process CPU seconds per elapsed second. The phases in that trace are delimited by stderr messages. Sampling includes CUDA context and scheduling effects. The measured phases come from the executable. The Stage 5 `ml_nni` timer includes CAT refinement and G4 search.
 
 ## Verification
 
-Bring the three JSONL files together on one Linux worker. The first command below regenerates the tables and records for a new full series. The second reads and checks the committed evidence without rerunning inference. The verifier expects Git history including `52c5e46`, the original Stage 5 tables and Python assertions enabled.
+Bring the three JSONL files together on one Linux worker. Save the final bac120 traces from gpu3 as `activity.tsv` and `landmarks.tsv`, and the validation summaries from gpu2 as `tests.tsv` and `kernels.tsv` under `$E`. The first command below regenerates the tables and records for a new full series. The second reads and checks the committed evidence without rerunning inference. The verifier expects Git history including `52c5e46`, the original Stage 5 tables and Python assertions enabled.
 
 ```sh
 python3 "$E/verify.py" "$x/gpu1.jsonl" "$x/gpu2.jsonl" "$x/gpu3.jsonl"

@@ -16,7 +16,7 @@ for label in base v6; do
         nvidia-smi
         ps -ef > "$stem.ps"
         ncu --clock-control none --csv --page raw --print-units base --log-file "$stem.csv" \
-            --metrics "$metrics" -k "$kernel" -c 1 \
+            --metrics "$metrics" -k "regex:$kernel" -c 1 \
             "$binary" -threads 16 -threads-level 4 -ext CUDA -lg -gamma -double-precision \
             -out "$stem.nwk" "$file" > "$stem.log" 2>&1
         grep -q "$kernel" "$stem.csv"

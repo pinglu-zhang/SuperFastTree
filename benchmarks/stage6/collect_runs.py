@@ -29,11 +29,15 @@ def record(folder, suite, host, case, backend, threads):
     assert ('-wag' if case in ('bac120', 'ar53') else
             '-gtr' if case in ('nt', 'XiD4') else '-lg') in cmd
     assert all(math.isfinite(info[k]) for k in ('g4', 'gamma20'))
+    selected = re.search(r'Double precision(?: with (\S+))?', log).group(1) or 'NONE'
+    alpha = float(re.search(r'G4 final LogLk \S+ alpha (\S+)', log).group(1))
+    visits = list(map(int, re.findall(r'G4 SPR walks \d+ visits (\d+)', log)))
     patterns, sites = map(int, re.search(r'G4 patterns (\d+)/(\d+)', log).groups())
     unique, taxa = map(int, re.search(r'Unique: (\d+)/(\d+)', log).groups())
     row = dict(revision=REVISIONS[Path(cmd[0]).name], case=case, backend=backend, threads=threads, host=host, suite=suite,
                seconds=round(info['seconds'], 3), rss_mib=round(info['rss_mib'], 2),
                vram_mib=info['vram_mib'], taxa=taxa, unique=unique, sites=sites, patterns=patterns,
+               selected=selected, alpha=alpha, sweeps=len(visits), max_visits=max(visits, default=0),
                native_g4=info['g4'], gamma20=info['gamma20'], sha256=info['sha256'],
                binary=info['binary'], input_sha256=sha(cmd[-1]))
     row['phases'] = {k: float(v) for k,v in re.findall(r'SFT timing (\w+) ([\d.]+)',log)}

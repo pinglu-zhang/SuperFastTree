@@ -1,0 +1,6 @@
+revision	kernel	registers	stack_bytes	shared_bytes	active_warps_pct	duration_ns	load_sectors	load_requests
+52c5e46	propagate	80	0	13824	7.41	6624	21716	3723
+52c5e46	differentiate	92	176	0	6.24	153376	916909	345178
+f6d7862	propagate	80	0	13824	7.40	6560	21716	3723
+f6d7862	differentiate	92	16	0	6.24	156320	1106989	368938
+f6d7862	expandMatrices	48	0	7424	15.64	34272	2236624	180156
