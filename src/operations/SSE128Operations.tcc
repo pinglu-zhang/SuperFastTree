@@ -7,10 +7,10 @@ inline void veryfasttree::SSE128Operations<float>::
 vector_multiply(float f1[], float f2[], int64_t n, float fOut[]) {
     for (int64_t i = 0; i < n; i += 4) {
         __m128 a, b, c;
-        a = _mm_load_ps(f1 + i);
-        b = _mm_load_ps(f2 + i);
+        a = _mm_loadu_ps(f1 + i);
+        b = _mm_loadu_ps(f2 + i);
         c = _mm_mul_ps(a, b);
-        _mm_store_ps(fOut + i, c);
+        _mm_storeu_ps(fOut + i, c);
     }
 }
 
@@ -19,10 +19,10 @@ inline void veryfasttree::SSE128Operations<double>::
 vector_multiply(double f1[], double f2[], int64_t n, double fOut[]) {
     for (int64_t i = 0; i < n; i += 2) {
         __m128d a, b, c;
-        a = _mm_load_pd(f1 + i);
-        b = _mm_load_pd(f2 + i);
+        a = _mm_loadu_pd(f1 + i);
+        b = _mm_loadu_pd(f2 + i);
         c = _mm_mul_pd(a, b);
-        _mm_store_pd(fOut + i, c);
+        _mm_storeu_pd(fOut + i, c);
     }
 }
 
@@ -30,9 +30,9 @@ template<>
 inline void veryfasttree::SSE128Operations<float>::vector_add(float fTot[], float fAdd[], int64_t n) {
     __m128 a, b;
     for (int64_t i = 0; i < n; i += 4) {
-        a = _mm_load_ps(fTot + i);
-        b = _mm_load_ps(fAdd + i);
-        _mm_store_ps(fTot + i, _mm_add_ps(a, b));
+        a = _mm_loadu_ps(fTot + i);
+        b = _mm_loadu_ps(fAdd + i);
+        _mm_storeu_ps(fTot + i, _mm_add_ps(a, b));
     }
 }
 
@@ -40,9 +40,9 @@ template<>
 inline void veryfasttree::SSE128Operations<double>::vector_add(double fTot[], double fAdd[], int64_t n) {
     __m128d a, b;
     for (int64_t i = 0; i < n; i += 2) {
-        a = _mm_load_pd(fTot + i);
-        b = _mm_load_pd(fAdd + i);
-        _mm_store_pd(fTot + i, _mm_add_pd(a, b));
+        a = _mm_loadu_pd(fTot + i);
+        b = _mm_loadu_pd(fAdd + i);
+        _mm_storeu_pd(fTot + i, _mm_add_pd(a, b));
     }
 }
 
@@ -52,9 +52,9 @@ vector_multiply_by(float f[], float fBy, int64_t n, float fOut[]) {
     __m128 c = _mm_set1_ps(fBy);
     for (int64_t i = 0; i < n; i += 4) {
         __m128 a, b;
-        a = _mm_load_ps(f + i);
+        a = _mm_loadu_ps(f + i);
         b = _mm_mul_ps(a, c);
-        _mm_store_ps(fOut + i, b);
+        _mm_storeu_ps(fOut + i, b);
     }
 }
 
@@ -64,9 +64,9 @@ vector_multiply_by(double f[], double fBy, int64_t n, double fOut[]) {
     __m128d c = _mm_set1_pd(fBy);
     for (int64_t i = 0; i < n; i += 2) {
         __m128d a, b;
-        a = _mm_load_pd(f + i);
+        a = _mm_loadu_pd(f + i);
         b = _mm_mul_pd(a, c);
-        _mm_store_pd(fOut + i, b);
+        _mm_storeu_pd(fOut + i, b);
     }
 }
 
@@ -76,9 +76,9 @@ vector_add_mult(float fTot[], float fAdd[], float weight, int64_t n) {
     __m128 w = _mm_set1_ps(weight);
     for (int64_t i = 0; i < n; i += 4) {
         __m128 tot, add;
-        tot = _mm_load_ps(fTot + i);
-        add = _mm_load_ps(fAdd + i);
-        _mm_store_ps(fTot + i, _mm_add_ps(tot, _mm_mul_ps(add, w)));
+        tot = _mm_loadu_ps(fTot + i);
+        add = _mm_loadu_ps(fAdd + i);
+        _mm_storeu_ps(fTot + i, _mm_add_ps(tot, _mm_mul_ps(add, w)));
     }
 }
 
@@ -88,9 +88,9 @@ vector_add_mult(double fTot[], double fAdd[], double weight, int64_t n) {
     __m128d w = _mm_set1_pd(weight);
     for (int64_t i = 0; i < n; i += 2) {
         __m128d tot, add;
-        tot = _mm_load_pd(fTot + i);
-        add = _mm_load_pd(fAdd + i);
-        _mm_store_pd(fTot + i, _mm_add_pd(tot, _mm_mul_pd(add, w)));
+        tot = _mm_loadu_pd(fTot + i);
+        add = _mm_loadu_pd(fAdd + i);
+        _mm_storeu_pd(fTot + i, _mm_add_pd(tot, _mm_mul_pd(add, w)));
     }
 }
 
@@ -101,11 +101,11 @@ matrix_by_vector4(float mat[][row], float vec[], float out[]) {
     __m128 o = _mm_setzero_ps();
     /* result is a sum of vectors: sum(k) v[k] * mat[k][] */
     for (int64_t j = 0; j < 4; j++) {
-        __m128 m = _mm_load_ps(&mat[j][0]);
+        __m128 m = _mm_loadu_ps(&mat[j][0]);
         __m128 vj = _mm_load1_ps(&vec[j]);    /* is it faster to shuffle v? */
         o = _mm_add_ps(o, _mm_mul_ps(vj, m));
     }
-    _mm_store_ps(out, o);
+    _mm_storeu_ps(out, o);
 }
 
 template<>
@@ -117,13 +117,13 @@ matrix_by_vector4(double mat[][row], double vec[], double out[]) {
     /* result is a sum of vectors: sum(k) v[k] * mat[k][] */
     for (int64_t j = 0; j < 4; j++) {
         __m128d vj = _mm_load1_pd(&vec[j]); /* is it faster to shuffle v? */
-        __m128d m1 = _mm_load_pd(&mat[j][0]);
-        __m128d m2 = _mm_load_pd(&mat[j][2]);
+        __m128d m1 = _mm_loadu_pd(&mat[j][0]);
+        __m128d m2 = _mm_loadu_pd(&mat[j][2]);
         o1 = _mm_add_pd(o1, _mm_mul_pd(vj, m1));
         o2 = _mm_add_pd(o2, _mm_mul_pd(vj, m2));
     }
-    _mm_store_pd(out, o1);
-    _mm_store_pd(&out[2], o2);
+    _mm_storeu_pd(out, o1);
+    _mm_storeu_pd(&out[2], o2);
 }
 
 template<>
@@ -147,9 +147,9 @@ inline void veryfasttree::SSE128Operations<float>::fastexp(float fTot[], int64_t
         }
     } else {
         for (int64_t k = 0; k < n; k += 4) {
-            __m128 nums = _mm_load_ps(&fTot[k]);
+            __m128 nums = _mm_loadu_ps(&fTot[k]);
             __m128 res = fastexpImpl(nums);
-            _mm_store_ps(&fTot[k], res);
+            _mm_storeu_ps(&fTot[k], res);
         }
     }
 }
@@ -166,9 +166,9 @@ inline void veryfasttree::SSE128Operations<double>::fastexp(double fTot[], int64
         }
     } else if (lvl == 2) {
         for (int64_t k = 0; k < n; k += 2) {
-            __m128d nums = _mm_load_pd(&fTot[k]);
+            __m128d nums = _mm_loadu_pd(&fTot[k]);
             __m128d res = fastexpImpl(nums);
-            _mm_store_pd(&fTot[k], res);
+            _mm_storeu_pd(&fTot[k], res);
         }
     } else {
         alignas(ALIGNMENT) float arr[4];

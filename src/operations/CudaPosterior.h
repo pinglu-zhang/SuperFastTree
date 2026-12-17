@@ -3,6 +3,7 @@
 
 #include "../Constants.h"
 #include "CudaReductions.h"
+#include <cstddef>
 
 #ifdef __CUDACC__
 #define SFT_POSTERIOR_INLINE __host__ __device__ __forceinline__
@@ -20,6 +21,16 @@ namespace veryfasttree {
         double nearP[20][20], nearFreq[20][20];
         bool exact;
     };
+
+#ifdef __CUDACC__
+    __device__ inline void loadCudaModel(CudaModel &dst, const CudaModel &src) {
+        constexpr int n = int(offsetof(CudaModel, exact) / sizeof(double));
+        const double *s = reinterpret_cast<const double *>(&src);
+        double *d = reinterpret_cast<double *>(&dst);
+        for (int i = threadIdx.x; i < n; i += blockDim.x) d[i] = s[i];
+        if (threadIdx.x == 0) dst.exact = src.exact;
+    }
+#endif
 
     // One independent site. Keep the small temporary vectors statically
     // indexed so that nvcc can scalarize them into registers.

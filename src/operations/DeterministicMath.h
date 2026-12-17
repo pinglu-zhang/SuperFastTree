@@ -3,6 +3,9 @@
 
 #include <cstdint>
 #include <cstring>
+#if !defined(__CUDACC__) && (defined(__AVX512F__) || defined(__AVX2__))
+#include <immintrin.h>
+#endif
 
 // Binary64, round-to-nearest-even. Both compilation passes must disable
 // contraction. The reconstruction formulas depend on separate roundings.
@@ -243,6 +246,108 @@ SFT_MATH_INLINE double deterministic_log(double x) {
     const double err = (lead - s) + r;
     return s + (err + (low + tail));
 }
+
+#if !defined(__CUDACC__)
+inline void deterministic_log_batch(const double *in, double *out, int64_t n) {
+    int64_t i = 0;
+#if defined(__AVX512F__)
+    const __m512i minNorm = _mm512_set1_epi64(0x0010000000000000LL);
+    const __m512i maxNorm = _mm512_set1_epi64(0x7ff0000000000000LL);
+    const __m512i c1023 = _mm512_set1_epi64(1023);
+    const __m512i c1 = _mm512_set1_epi64(1);
+    const __m512i intBiasBits = _mm512_set1_epi64(0x4338000000000000LL);
+    const __m512d intBiasVal = _mm512_set1_pd(6755399441055744.0);
+    const __m512i mBase = _mm512_set1_epi64(0x3fe8000000000000LL);
+    const __m512i hiMask = _mm512_set1_epi64(int64_t(0xffffffff00000000ULL));
+    const auto *table = math_detail::logScale;
+    for (; i + 8 <= n; i += 8) {
+        const __m512d vx = _mm512_loadu_pd(in + i);
+        const __m512i u = _mm512_castpd_si512(vx);
+        if (_mm512_cmplt_epi64_mask(u, minNorm) | _mm512_cmpge_epi64_mask(u, maxNorm)) {
+            for (int j = 0; j < 8; ++j) out[i + j] = deterministic_log(in[i + j]);
+            continue;
+        }
+        const __m512i e = _mm512_add_epi64(_mm512_sub_epi64(_mm512_srli_epi64(u, 52), c1023),
+                                           _mm512_and_si512(_mm512_srli_epi64(u, 51), c1));
+        const __m512d kd = _mm512_sub_pd(_mm512_castsi512_pd(_mm512_add_epi64(e, intBiasBits)), intBiasVal);
+        const __m512i m = _mm512_sub_epi64(u, _mm512_slli_epi64(e, 52));
+        const __m512i idx = _mm512_srli_epi64(_mm512_sub_epi64(m, mBase), 46);
+        const __m512i idx3 = _mm512_add_epi64(_mm512_slli_epi64(idx, 1), idx);
+        const __m512d recip = _mm512_i64gather_pd(idx3, &table->reciprocal, 8);
+        const __m512d thi = _mm512_i64gather_pd(idx3, &table->hi, 8);
+        const __m512d tlo = _mm512_i64gather_pd(idx3, &table->lo, 8);
+        const __m512d hi = _mm512_castsi512_pd(_mm512_and_si512(m, hiMask));
+        const __m512d vm = _mm512_castsi512_pd(m);
+        const __m512d r = _mm512_add_pd(_mm512_sub_pd(_mm512_mul_pd(hi, recip), _mm512_set1_pd(1.0)),
+                                        _mm512_mul_pd(_mm512_sub_pd(vm, hi), recip));
+        const __m512d r2 = _mm512_mul_pd(r, r);
+        const __m512d a = _mm512_add_pd(
+            _mm512_add_pd(_mm512_set1_pd(-0.5), _mm512_mul_pd(r, _mm512_set1_pd(0.3333333333333332))),
+            _mm512_mul_pd(r2, _mm512_add_pd(_mm512_set1_pd(-0.2500000000016011),
+                                            _mm512_mul_pd(r, _mm512_set1_pd(0.20000000000400342)))));
+        const __m512d b = _mm512_add_pd(
+            _mm512_add_pd(_mm512_set1_pd(-0.16666664665415665), _mm512_mul_pd(r, _mm512_set1_pd(0.14285711192465878))),
+            _mm512_mul_pd(r2, _mm512_add_pd(_mm512_set1_pd(-0.12508003752261598),
+                                            _mm512_mul_pd(r, _mm512_set1_pd(0.11120207176029165)))));
+        const __m512d tail = _mm512_mul_pd(r2, _mm512_add_pd(a, _mm512_mul_pd(_mm512_mul_pd(r2, r2), b)));
+        const __m512d lead = _mm512_add_pd(_mm512_mul_pd(kd, _mm512_set1_pd(0.6931471805598903)), thi);
+        const __m512d low = _mm512_add_pd(_mm512_mul_pd(kd, _mm512_set1_pd(5.497923018708371e-14)), tlo);
+        const __m512d s = _mm512_add_pd(lead, r);
+        const __m512d err = _mm512_add_pd(_mm512_sub_pd(lead, s), r);
+        _mm512_storeu_pd(out + i, _mm512_add_pd(s, _mm512_add_pd(err, _mm512_add_pd(low, tail))));
+    }
+#elif defined(__AVX2__)
+    const __m256i minNorm = _mm256_set1_epi64x(0x0010000000000000LL);
+    const __m256i maxNormM1 = _mm256_set1_epi64x(0x7fefffffffffffffLL);
+    const __m256i c1023 = _mm256_set1_epi64x(1023);
+    const __m256i c1 = _mm256_set1_epi64x(1);
+    const __m256i intBiasBits = _mm256_set1_epi64x(0x4338000000000000LL);
+    const __m256d intBiasVal = _mm256_set1_pd(6755399441055744.0);
+    const __m256i mBase = _mm256_set1_epi64x(0x3fe8000000000000LL);
+    const __m256i hiMask = _mm256_set1_epi64x(int64_t(0xffffffff00000000ULL));
+    const auto *table = math_detail::logScale;
+    for (; i + 4 <= n; i += 4) {
+        const __m256d vx = _mm256_loadu_pd(in + i);
+        const __m256i u = _mm256_castpd_si256(vx);
+        const __m256i bad = _mm256_or_si256(_mm256_cmpgt_epi64(minNorm, u), _mm256_cmpgt_epi64(u, maxNormM1));
+        if (!_mm256_testz_si256(bad, bad)) {
+            for (int j = 0; j < 4; ++j) out[i + j] = deterministic_log(in[i + j]);
+            continue;
+        }
+        const __m256i e = _mm256_add_epi64(_mm256_sub_epi64(_mm256_srli_epi64(u, 52), c1023),
+                                           _mm256_and_si256(_mm256_srli_epi64(u, 51), c1));
+        const __m256d kd = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_add_epi64(e, intBiasBits)), intBiasVal);
+        const __m256i m = _mm256_sub_epi64(u, _mm256_slli_epi64(e, 52));
+        const __m256i idx = _mm256_srli_epi64(_mm256_sub_epi64(m, mBase), 46);
+        const __m256i idx3 = _mm256_add_epi64(_mm256_slli_epi64(idx, 1), idx);
+        const __m256d recip = _mm256_i64gather_pd(&table->reciprocal, idx3, 8);
+        const __m256d thi = _mm256_i64gather_pd(&table->hi, idx3, 8);
+        const __m256d tlo = _mm256_i64gather_pd(&table->lo, idx3, 8);
+        const __m256d hi = _mm256_castsi256_pd(_mm256_and_si256(m, hiMask));
+        const __m256d vm = _mm256_castsi256_pd(m);
+        const __m256d r = _mm256_add_pd(_mm256_sub_pd(_mm256_mul_pd(hi, recip), _mm256_set1_pd(1.0)),
+                                        _mm256_mul_pd(_mm256_sub_pd(vm, hi), recip));
+        const __m256d r2 = _mm256_mul_pd(r, r);
+        const __m256d a = _mm256_add_pd(
+            _mm256_add_pd(_mm256_set1_pd(-0.5), _mm256_mul_pd(r, _mm256_set1_pd(0.3333333333333332))),
+            _mm256_mul_pd(r2, _mm256_add_pd(_mm256_set1_pd(-0.2500000000016011),
+                                            _mm256_mul_pd(r, _mm256_set1_pd(0.20000000000400342)))));
+        const __m256d b = _mm256_add_pd(
+            _mm256_add_pd(_mm256_set1_pd(-0.16666664665415665), _mm256_mul_pd(r, _mm256_set1_pd(0.14285711192465878))),
+            _mm256_mul_pd(r2, _mm256_add_pd(_mm256_set1_pd(-0.12508003752261598),
+                                            _mm256_mul_pd(r, _mm256_set1_pd(0.11120207176029165)))));
+        const __m256d tail = _mm256_mul_pd(r2, _mm256_add_pd(a, _mm256_mul_pd(_mm256_mul_pd(r2, r2), b)));
+        const __m256d lead = _mm256_add_pd(_mm256_mul_pd(kd, _mm256_set1_pd(0.6931471805598903)), thi);
+        const __m256d low = _mm256_add_pd(_mm256_mul_pd(kd, _mm256_set1_pd(5.497923018708371e-14)), tlo);
+        const __m256d s = _mm256_add_pd(lead, r);
+        const __m256d err = _mm256_add_pd(_mm256_sub_pd(lead, s), r);
+        _mm256_storeu_pd(out + i, _mm256_add_pd(s, _mm256_add_pd(err, _mm256_add_pd(low, tail))));
+    }
+#endif
+    const int64_t rem = n - i;
+    for (int64_t r = 0; r < rem; ++r) out[i + r] = deterministic_log(in[i + r]);
+}
+#endif
 }
 
 #undef SFT_MATH_INLINE

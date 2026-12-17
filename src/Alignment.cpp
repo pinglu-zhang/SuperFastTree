@@ -278,17 +278,16 @@ void Alignment::readAlignment() {
         do {
             /* loop over lines */
             if (buf[0] == '>') {
-                if (!seqs.empty()) {
-                    seqs.back().shrink_to_fit();
-                }
                 /* truncate the name */
                 auto found = buf.find_first_of(nameStop);
                 if (found != std::string::npos) {
                     buf.resize(found);
                 }
-                names.push_back(buf.substr(1));
-                names.back().shrink_to_fit();
-                seqs.resize(seqs.size() + 1);
+                names.emplace_back(buf.data() + 1, buf.size() - 1);
+                seqs.emplace_back();
+                if (nPos > 0) {
+                    seqs.back().reserve(nPos);
+                }
             } else {
                 /* count non-space characters and append to sequence */
                 auto nKeep = buf.find_first_of(seqSkip);

@@ -230,76 +230,145 @@ constexpr int widthCPU=2*lanes;
 // A matrix row always accumulates states in ascending order. Block the
 // output rows so one vector load feeds independent multiply/add chains.
 template<int S>
-inline void transform(const double (&a)[S][S], const double (&x)[S][widthCPU],
-                      double (&out)[S][widthCPU]) {
+inline void transformMax(const double (&a)[S][S], const double (&x)[S][widthCPU],
+                         double (&out)[S][widthCPU], double *hiOut) {
 #if defined(__AVX512F__)
-    for (int i=0; i<S; i+=4) {
-        __m512d lo[4]={}, hi[4]={};
-        for (int k=0; k<S; ++k) {
-            const __m512d x0=_mm512_load_pd(x[k]), x1=_mm512_load_pd(x[k]+8);
-            #pragma GCC unroll 4
-            for (int r=0; r<4; ++r) {
-                const auto v=_mm512_set1_pd(a[i+r][k]);
-                lo[r]=_mm512_add_pd(lo[r],_mm512_mul_pd(v,x0));
-                hi[r]=_mm512_add_pd(hi[r],_mm512_mul_pd(v,x1));
+    constexpr int step = (S == 20) ? 10 : 4;
+    __m512d max0 = _mm512_setzero_pd(), max1 = _mm512_setzero_pd();
+    for (int i = 0; i < S; i += step) {
+        __m512d lo[step] = {}, hi[step] = {};
+        for (int k = 0; k < S; ++k) {
+            const __m512d x0 = _mm512_load_pd(x[k]), x1 = _mm512_load_pd(x[k] + 8);
+            for (int r = 0; r < step; ++r) {
+                const __m512d v = _mm512_set1_pd(a[i + r][k]);
+                lo[r] = _mm512_add_pd(lo[r], _mm512_mul_pd(v, x0));
+                hi[r] = _mm512_add_pd(hi[r], _mm512_mul_pd(v, x1));
             }
         }
-        for (int r=0; r<4; ++r) {
-            _mm512_store_pd(out[i+r],lo[r]);
-            _mm512_store_pd(out[i+r]+8,hi[r]);
+        for (int r = 0; r < step; ++r) {
+            _mm512_store_pd(out[i + r], lo[r]);
+            _mm512_store_pd(out[i + r] + 8, hi[r]);
+            if (hiOut) {
+                max0 = _mm512_max_pd(lo[r], max0);
+                max1 = _mm512_max_pd(hi[r], max1);
+            }
         }
     }
+    if (hiOut) {
+        _mm512_store_pd(hiOut, max0);
+        _mm512_store_pd(hiOut + 8, max1);
+    }
 #elif defined(__AVX2__)
-    for (int h=0; h<widthCPU; h+=8) for (int i=0; i<S; i+=4) {
-        __m256d lo[4]={}, hi[4]={};
-        for (int k=0; k<S; ++k) {
-            const __m256d x0=_mm256_load_pd(x[k]+h), x1=_mm256_load_pd(x[k]+h+4);
-            for (int r=0; r<4; ++r) {
-                const __m256d v=_mm256_set1_pd(a[i+r][k]);
-                lo[r]=_mm256_add_pd(lo[r],_mm256_mul_pd(v,x0));
-                hi[r]=_mm256_add_pd(hi[r],_mm256_mul_pd(v,x1));
+    for (int h = 0; h < widthCPU; h += 8) {
+        __m256d max0 = _mm256_setzero_pd(), max1 = _mm256_setzero_pd();
+        for (int i = 0; i < S; i += 4) {
+            __m256d lo[4] = {}, hi[4] = {};
+            for (int k = 0; k < S; ++k) {
+                const __m256d x0 = _mm256_load_pd(x[k] + h), x1 = _mm256_load_pd(x[k] + h + 4);
+                for (int r = 0; r < 4; ++r) {
+                    const __m256d v = _mm256_set1_pd(a[i + r][k]);
+                    lo[r] = _mm256_add_pd(lo[r], _mm256_mul_pd(v, x0));
+                    hi[r] = _mm256_add_pd(hi[r], _mm256_mul_pd(v, x1));
+                }
+            }
+            for (int r = 0; r < 4; ++r) {
+                _mm256_store_pd(out[i + r] + h, lo[r]);
+                _mm256_store_pd(out[i + r] + h + 4, hi[r]);
+                if (hiOut) {
+                    max0 = _mm256_max_pd(lo[r], max0);
+                    max1 = _mm256_max_pd(hi[r], max1);
+                }
             }
         }
-        for (int r=0; r<4; ++r) {
-            _mm256_store_pd(out[i+r]+h,lo[r]);
-            _mm256_store_pd(out[i+r]+h+4,hi[r]);
+        if (hiOut) {
+            _mm256_store_pd(hiOut + h, max0);
+            _mm256_store_pd(hiOut + h + 4, max1);
         }
     }
 #else
-    for (int i=0; i<S; ++i) {
-        alignas(64) double y[widthCPU]={};
-        for (int k=0; k<S; ++k) {
+    if (hiOut) std::fill_n(hiOut, widthCPU, 0.0);
+    for (int i = 0; i < S; ++i) {
+        alignas(64) double y[widthCPU] = {};
+        for (int k = 0; k < S; ++k) {
             #pragma omp simd
-            for (int j=0; j<widthCPU; ++j) y[j]+=a[i][k]*x[k][j];
+            for (int j = 0; j < widthCPU; ++j) y[j] += a[i][k] * x[k][j];
         }
-        std::copy_n(y,widthCPU,out[i]);
+        std::copy_n(y, widthCPU, out[i]);
+        if (hiOut) {
+            for (int j = 0; j < widthCPU; ++j) hiOut[j] = std::max(hiOut[j], y[j]);
+        }
     }
 #endif
 }
 
+template<int S>
+inline void transform(const double (&a)[S][S], const double (&x)[S][widthCPU],
+                      double (&out)[S][widthCPU]) {
+    transformMax(a, x, out, nullptr);
+}
+
 // A missing observation contributes one at a tip and zero to its derivative.
 template<int S>
-inline void columns(const unsigned char *code, const double (&p)[S][S],
-                    double missing, double (&out)[S][widthCPU]) {
-#ifdef __AVX512F__
-    for (int h=0; h<widthCPU; h+=8) {
-        const __m256i index=_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code+h)));
-        const __mmask8 mask=_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(S),index)));
-        for (int i=0; i<S; ++i)
-            _mm512_store_pd(out[i]+h,_mm512_mask_i32gather_pd(_mm512_set1_pd(missing),mask,index,p[i],8));
-    }
-#elif defined(__AVX2__)
-    for (int h=0; h<widthCPU; h+=4) {
+inline void columnsGeneric(const unsigned char *code, const double (&p)[S][S],
+                           double missing, double (&out)[S][widthCPU]) {
+#if defined(__AVX2__)
+    for (int h = 0; h < widthCPU; h += 4) {
         uint32_t four;
-        std::memcpy(&four,code+h,sizeof(four));
-        const __m128i index=_mm_cvtepu8_epi32(_mm_cvtsi32_si128(four));
-        const auto mask=_mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_cmpgt_epi32(_mm_set1_epi32(S),index)));
-        for (int i=0; i<S; ++i)
-            _mm256_store_pd(out[i]+h,_mm256_mask_i32gather_pd(_mm256_set1_pd(missing),p[i],index,mask,8));
+        std::memcpy(&four, code + h, sizeof(four));
+        const __m128i index = _mm_cvtepu8_epi32(_mm_cvtsi32_si128(four));
+        const auto mask = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_cmpgt_epi32(_mm_set1_epi32(S), index)));
+        for (int i = 0; i < S; ++i)
+            _mm256_store_pd(out[i] + h, _mm256_mask_i32gather_pd(_mm256_set1_pd(missing), p[i], index, mask, 8));
     }
 #else
-    for (int i=0; i<S; ++i)
-        for (int j=0; j<widthCPU; ++j) out[i][j]=code[j]<S ? p[i][code[j]] : missing;
+    for (int i = 0; i < S; ++i)
+        for (int j = 0; j < widthCPU; ++j) out[i][j] = code[j] < S ? p[i][code[j]] : missing;
+#endif
+}
+
+inline void columns(const unsigned char *code, const double (&p)[20][20],
+                    double missing, double (&out)[20][widthCPU]) {
+#ifdef __AVX512F__
+    const __m512d vmiss = _mm512_set1_pd(missing);
+    const __m512i idx0 = _mm512_cvtepu8_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code)));
+    const __m512i idx1 = _mm512_cvtepu8_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code + 8)));
+    const __m512i c16 = _mm512_set1_epi64(16), c20 = _mm512_set1_epi64(20);
+    const __mmask8 m01_0 = _mm512_cmplt_epu64_mask(idx0, c16);
+    const __mmask8 m01_1 = _mm512_cmplt_epu64_mask(idx1, c16);
+    const __mmask8 m2_0 = static_cast<__mmask8>(~m01_0 & _mm512_cmplt_epu64_mask(idx0, c20));
+    const __mmask8 m2_1 = static_cast<__mmask8>(~m01_1 & _mm512_cmplt_epu64_mask(idx1, c20));
+    for (int i = 0; i < 20; ++i) {
+        const __m512d r0 = _mm512_loadu_pd(p[i]);
+        const __m512d r1 = _mm512_loadu_pd(p[i] + 8);
+        const __m512d r2 = _mm512_castpd256_pd512(_mm256_loadu_pd(p[i] + 16));
+        __m512d v0 = _mm512_mask_blend_pd(m01_0, vmiss, _mm512_permutex2var_pd(r0, idx0, r1));
+        __m512d v1 = _mm512_mask_blend_pd(m01_1, vmiss, _mm512_permutex2var_pd(r0, idx1, r1));
+        v0 = _mm512_mask_permutexvar_pd(v0, m2_0, idx0, r2);
+        v1 = _mm512_mask_permutexvar_pd(v1, m2_1, idx1, r2);
+        _mm512_store_pd(out[i], v0);
+        _mm512_store_pd(out[i] + 8, v1);
+    }
+#else
+    columnsGeneric(code, p, missing, out);
+#endif
+}
+
+inline void columns(const unsigned char *code, const double (&p)[4][4],
+                    double missing, double (&out)[4][widthCPU]) {
+#ifdef __AVX512F__
+    const __m512d vmiss = _mm512_set1_pd(missing);
+    const __m512i idx0 = _mm512_cvtepu8_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code)));
+    const __m512i idx1 = _mm512_cvtepu8_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code + 8)));
+    const __m512i c4 = _mm512_set1_epi64(4);
+    const __mmask8 m0 = _mm512_cmplt_epu64_mask(idx0, c4);
+    const __mmask8 m1 = _mm512_cmplt_epu64_mask(idx1, c4);
+    for (int i = 0; i < 4; ++i) {
+        const __m512d r0 = _mm512_castpd256_pd512(_mm256_loadu_pd(p[i]));
+        _mm512_store_pd(out[i], _mm512_mask_permutexvar_pd(vmiss, m0, idx0, r0));
+        _mm512_store_pd(out[i] + 8, _mm512_mask_permutexvar_pd(vmiss, m1, idx1, r0));
+    }
+#else
+    columnsGeneric(code, p, missing, out);
 #endif
 }
 
@@ -312,37 +381,101 @@ template<int S> struct Message {
     Message() {}
 
     void product(const Message &a, const Message &b) {
-        for (int c=0; c<4; ++c) {
-            for (int j=0; j<widthCPU; ++j) exponent[c][j]=a.exponent[c][j]+b.exponent[c][j];
-            for (int k=0; k<S; ++k)
-                for (int j=0; j<widthCPU; ++j) v[c][k][j]=a.v[c][k][j]*b.v[c][k][j];
+        for (int c = 0; c < 4; ++c) {
+            #pragma omp simd
+            for (int j = 0; j < widthCPU; ++j) exponent[c][j] = a.exponent[c][j] + b.exponent[c][j];
+            for (int k = 0; k < S; ++k) {
+                #pragma omp simd
+                for (int j = 0; j < widthCPU; ++j) v[c][k][j] = a.v[c][k][j] * b.v[c][k][j];
+            }
         }
     }
 
     void tip(const unsigned char *row, const Matrix<S> &p) {
         for (auto &e : exponent) std::fill_n(e, widthCPU, 0);
-        for (int c=0; c<4; ++c) columns(row,p.a[c],1.,v[c]);
+        for (int c = 0; c < 4; ++c) columns(row, p.a[c], 1., v[c]);
     }
     // Evaluate P(t) (A .* B) for adjacent tiles. Each lane is a separate
     // pattern, so changing SIMD width cannot reassociate a state sum.
     void send(const Message &a, const Message *b, const Matrix<S> &p) {
+        static_assert(scaleBits == 128, "scaleBits must be 128");
         for (int c = 0; c < 4; ++c) {
-            alignas(64) double product[S][widthCPU];
-            for (int k = 0; k < S; ++k)
-                for (int j = 0; j < widthCPU; ++j)
-                    product[k][j] = a.v[c][k][j] * (b ? b->v[c][k][j] : 1);
-            transform(p.a[c],product,v[c]);
-            alignas(64) double hi[widthCPU]={};
-            for (int i=0; i<S; ++i) {
-                #pragma omp simd simdlen(8)
-                for (int j=0; j<widthCPU; ++j) hi[j]=std::max(hi[j],v[c][i][j]);
+            alignas(64) double hi[widthCPU];
+            if (b) {
+                alignas(64) double prod[S][widthCPU];
+                for (int k = 0; k < S; ++k) {
+                    #pragma omp simd
+                    for (int j = 0; j < widthCPU; ++j)
+                        prod[k][j] = a.v[c][k][j] * b->v[c][k][j];
+                }
+                transformMax(p.a[c], prod, v[c], hi);
+            } else {
+                transformMax(p.a[c], a.v[c], v[c], hi);
             }
-            for (int j=0; j<widthCPU; ++j) {
-                int e=shifts(hi[j]);
-                exponent[c][j]=a.exponent[c][j]+(b ? b->exponent[c][j] : 0)+e;
+#if defined(__AVX2__)
+            const __m256i c1022 = _mm256_set1_epi32(1022);
+            const __m256i c127 = _mm256_set1_epi32(scaleBits - 1);
+            auto computeShifts = [&](const double *hp) -> __m256i {
+#if defined(__AVX512F__)
+                const __m256i expBits = _mm512_cvtepi64_epi32(
+                    _mm512_srli_epi64(_mm512_castpd_si512(_mm512_load_pd(hp)), 52));
+#else
+                const __m256i m0 = _mm256_srli_epi64(_mm256_castpd_si256(_mm256_load_pd(hp)), 52);
+                const __m256i m1 = _mm256_srli_epi64(_mm256_castpd_si256(_mm256_load_pd(hp + 4)), 52);
+                const __m256i packed = _mm256_castps_si256(_mm256_shuffle_ps(
+                    _mm256_castsi256_ps(m0), _mm256_castsi256_ps(m1), _MM_SHUFFLE(2, 0, 2, 0)));
+                const __m256i expBits = _mm256_permute4x64_epi64(packed, _MM_SHUFFLE(3, 1, 2, 0));
+#endif
+                const __m256i diff = _mm256_sub_epi32(c1022, expBits);
+                const __m256i bias = _mm256_and_si256(_mm256_srai_epi32(diff, 31), c127);
+                return _mm256_srai_epi32(_mm256_add_epi32(diff, bias), 7);
+            };
+            const __m256i e0 = computeShifts(hi);
+            const __m256i e1 = computeShifts(hi + 8);
+            __m256i outE0 = _mm256_add_epi32(
+                _mm256_load_si256(reinterpret_cast<const __m256i *>(a.exponent[c])), e0);
+            __m256i outE1 = _mm256_add_epi32(
+                _mm256_load_si256(reinterpret_cast<const __m256i *>(a.exponent[c] + 8)), e1);
+            if (b) {
+                outE0 = _mm256_add_epi32(outE0,
+                    _mm256_load_si256(reinterpret_cast<const __m256i *>(b->exponent[c])));
+                outE1 = _mm256_add_epi32(outE1,
+                    _mm256_load_si256(reinterpret_cast<const __m256i *>(b->exponent[c] + 8)));
+            }
+            _mm256_store_si256(reinterpret_cast<__m256i *>(exponent[c]), outE0);
+            _mm256_store_si256(reinterpret_cast<__m256i *>(exponent[c] + 8), outE1);
+            const __m256i anyE = _mm256_or_si256(e0, e1);
+            if (!_mm256_testz_si256(anyE, anyE)) {
+                auto makeScale = [](__m256i e, double *sp) {
+                    __m256i sExp = _mm256_add_epi32(_mm256_set1_epi32(1023),
+                        _mm256_slli_epi32(e, 7));
+                    sExp = _mm256_max_epi32(sExp, _mm256_setzero_si256());
+#if defined(__AVX512F__)
+                    _mm512_store_pd(sp, _mm512_castsi512_pd(
+                        _mm512_slli_epi64(_mm512_cvtepu32_epi64(sExp), 52)));
+#else
+                    _mm256_store_pd(sp, _mm256_castsi256_pd(
+                        _mm256_slli_epi64(_mm256_cvtepu32_epi64(_mm256_castsi256_si128(sExp)), 52)));
+                    _mm256_store_pd(sp + 4, _mm256_castsi256_pd(
+                        _mm256_slli_epi64(_mm256_cvtepu32_epi64(_mm256_extracti128_si256(sExp, 1)), 52)));
+#endif
+                };
+                alignas(64) double sc[widthCPU];
+                makeScale(e0, sc);
+                makeScale(e1, sc + 8);
+                for (int i = 0; i < S; ++i) {
+                    #pragma omp simd
+                    for (int j = 0; j < widthCPU; ++j) v[c][i][j] *= sc[j];
+                }
+            }
+#else
+            for (int j = 0; j < widthCPU; ++j) {
+                int e = shifts(hi[j]);
+                exponent[c][j] = a.exponent[c][j] + (b ? b->exponent[c][j] : 0) + e;
                 if (e)
-                    for (int i=0; i<S; ++i) v[c][i][j]*=scale(e);
+                    for (int i = 0; i < S; ++i) v[c][i][j] *= scale(e);
             }
+#endif
         }
     }
 };
@@ -425,23 +558,23 @@ struct CpuProgram {
     int slots=0;
 
     CpuProgram(const Plan &plan, int fixed, bool reuse, const PrefixCache &prefix) {
-        std::vector<int> address(plan.slots,-1), producer(plan.slots), uses(plan.slots);
-        std::vector<int> free, stack;
-        for (int i=0; i<fixed; ++i) address[i]=i;
-        int first=fixed ? plan.prefix : 0;
-        if (fixed && !reuse) {
-            for (int i=0; i<first; ++i) {
-                const auto &op=plan.sends[i];
-                if (!plan.order || prefix.dirty[op.out]) sends.push_back(op);
+        const int first=fixed ? plan.prefix : 0;
+        const bool pebblePrefix=fixed>0 && !reuse && first>fixed;
+        const int scanFrom=(fixed>0 && !pebblePrefix) ? first : 0;
+        std::vector<int> address(plan.slots,-1), producer(plan.slots,-1), uses(plan.slots), demand(plan.slots);
+        std::vector<unsigned char> rematTip(plan.slots,0);
+        std::vector<int> free, stack, liveTips;
+        if (fixed>0 && !pebblePrefix) {
+            for (int i=0; i<fixed; ++i) address[i]=i;
+            if (!reuse) {
+                for (int i=0; i<first; ++i) {
+                    const auto &op=plan.sends[i];
+                    if (!plan.order || prefix.dirty[op.out]) sends.push_back(op);
+                }
             }
-            if (first>fixed) slots=first-fixed;
         }
-        for (int i=first; i<int(plan.sends.size()); ++i) {
-            const Send &s=plan.sends[i];
-            producer[s.out]=i;
-            if (s.a>=0) ++uses[s.a];
-            if (s.b>=0) ++uses[s.b];
-        }
+        if (pebblePrefix)
+            for (int i=0; i<fixed; ++i) ++uses[i];
         for (const Score &s : plan.scores) {
             ++uses[s.a]; ++uses[s.b]; ++uses[s.c];
             if (s.d>=0) ++uses[s.d];
@@ -449,47 +582,267 @@ struct CpuProgram {
         for (const Derivative &g : plan.gradients) {
             ++uses[g.a]; ++uses[g.b]; ++uses[g.c];
         }
+        for (int i=int(plan.sends.size())-1; i>=scanFrom; --i) {
+            const Send &s=plan.sends[i];
+            producer[s.out]=i;
+            if (uses[s.out]>0) {
+                if (s.a>=0) ++uses[s.a];
+                if (s.b>=0) ++uses[s.b];
+            }
+        }
+        for (int i=scanFrom; i<int(plan.sends.size()); ++i) {
+            const Send &s=plan.sends[i];
+            if (!uses[s.out]) continue;
+            if (s.out>=fixed && s.matrix>=0 && s.matrix<plan.matrices && s.tip>=0 && s.a<0 && s.b<0) {
+                rematTip[s.out]=1;
+                demand[s.out]=0;
+            } else {
+                const int da=s.a>=0 ? demand[s.a] : 0;
+                const int db=s.b>=0 ? demand[s.b] : 0;
+                demand[s.out]=std::max({1,da,db})+(da>0 && da==db ? 1 : 0);
+            }
+        }
+        bool inRootScore=false;
+        auto flushTips=[&]() {
+            for (int t : liveTips) {
+                if (address[t]>=fixed) {
+                    free.push_back(address[t]);
+                    address[t]=-1;
+                }
+            }
+            liveTips.clear();
+        };
         auto read=[&](int i) {
             if (i<0) return -1;
-            if (i>=fixed && !--uses[i]) free.push_back(address[i]);
-            return address[i];
+            const int addr=address[i];
+            if (i>=fixed && !rematTip[i] && !--uses[i]) {
+                free.push_back(addr);
+                address[i]=-1;
+            }
+            return addr;
         };
         auto need=[&](int i) {
             if (i<0 || address[i]>=0) return;
             stack.push_back(i);
             while (!stack.empty()) {
                 const int h=stack.back();
+                if (address[h]>=0) { stack.pop_back(); continue; }
                 Send op=plan.sends[producer[h]];
-                if (op.a>=0 && address[op.a]<0) stack.push_back(op.a);
-                else if (op.b>=0 && address[op.b]<0) stack.push_back(op.b);
+                int c1=(op.a>=0 && address[op.a]<0) ? op.a : -1;
+                int c2=(op.b>=0 && address[op.b]<0) ? op.b : -1;
+                if (c1>=0 && c2>=0) {
+                    const int k1=rematTip[c1] ? -1 : demand[c1];
+                    const int k2=rematTip[c2] ? -1 : demand[c2];
+                    if (k1<k2) std::swap(c1,c2);
+                }
+                if (c1>=0) stack.push_back(c1);
+                else if (c2>=0) stack.push_back(c2);
                 else {
                     stack.pop_back();
-                    if (free.empty()) free.push_back(fixed+slots++);
-                    address[h]=op.out=free.back();
-                    free.pop_back();
-                    op.a=read(op.a);
-                    op.b=read(op.b);
+                    const int rawA=op.a, rawB=op.b;
+                    if (h<fixed) {
+                        address[h]=op.out=h;
+                    } else {
+                        if (free.empty()) free.push_back(fixed+slots++);
+                        address[h]=op.out=free.back();
+                        free.pop_back();
+                    }
+                    op.a=read(rawA);
+                    op.b=read(rawB);
                     sends.push_back(op);
+                    if (rematTip[h]) liveTips.push_back(h);
+                    else if (inRootScore && !liveTips.empty()) flushTips();
                 }
             }
         };
-        auto derivative=[&](int k) {
+        scores.resize(plan.scores.size());
+        gradients.resize(plan.gradients.size());
+        auto needGroup=[&](const int *args, int count) {
+            for (int pass=0; pass<2; ++pass)
+                for (int j=0; j<count; ++j) {
+                    const int x=args[j];
+                    if (x>=0 && int(rematTip[x])==pass) need(x);
+                }
+        };
+        auto emitScore=[&](int k) {
+            const Score s=plan.scores[k];
+            const int args[4]={s.a,s.b,s.c,s.d};
+            needGroup(args,4);
+            scores[k]={read(s.a),read(s.b),read(s.c),read(s.d)};
+            rows.push_back({int(sends.size()),k});
+        };
+        auto emitDerivative=[&](int k) {
             Derivative g=plan.gradients[k];
-            need(g.a); need(g.b); need(g.c);
+            const int args[3]={g.a,g.b,g.c};
+            needGroup(args,3);
             g.a=read(g.a); g.b=read(g.b); g.c=read(g.c);
-            gradients.push_back(g);
+            gradients[k]=g;
             rows.push_back({int(sends.size()),int(plan.scores.size())+2*k});
         };
-        int g=0;
-        const int width=plan.branches;
-        for (int k=0; k<int(plan.scores.size()); ++k) {
-            Score s=plan.scores[k];
-            need(s.a); need(s.b); need(s.c); need(s.d);
-            scores.push_back({read(s.a),read(s.b),read(s.c),read(s.d)});
-            rows.push_back({int(sends.size()),k});
-            while (g<k*width) derivative(g++);
+        if (pebblePrefix) {
+            inRootScore=true;
+            if (!plan.scores.empty()) {
+                const Score &r=plan.scores[0];
+                for (int inp : {r.a,r.b,r.c,r.d})
+                    if (inp>=0 && inp<fixed) need(inp);
+            }
+            flushTips();
+            inRootScore=false;
+            std::vector<int> downNode(plan.slots,0), parent(1,0), depth(1,0);
+            auto deeper=[&](int a, int b) {
+                if (!a) return b;
+                if (!b) return a;
+                return depth[a]!=depth[b] ? (depth[a]>depth[b] ? a : b) : (a>b ? a : b);
+            };
+            for (int i=0; i<first; ++i) {
+                const Send &s=plan.sends[i];
+                if (!uses[s.out] || address[s.out]>=0 || rematTip[s.out]) continue;
+                int bestP=0;
+                for (int inp : {s.a,s.b})
+                    if (inp>=0) bestP=deeper(bestP,downNode[inp]);
+                if (s.out>=fixed && s.matrix>=0 && s.matrix<plan.matrices) {
+                    const int node=int(parent.size());
+                    downNode[s.out]=node;
+                    parent.push_back(bestP);
+                    depth.push_back(bestP ? depth[bestP]+1 : 1);
+                } else {
+                    downNode[s.out]=bestP;
+                }
+            }
+            const int numNodes=int(parent.size());
+            std::vector<std::vector<int>> attached(numNodes), children(numNodes);
+            for (int b=0; b<fixed; ++b)
+                if (address[b]<0 && uses[b]>0) attached[downNode[b]].push_back(b);
+            std::vector<int> weight(numNodes,1);
+            for (int n=numNodes-1; n>=1; --n) {
+                weight[n]+=int(attached[n].size());
+                weight[parent[n]]+=weight[n];
+                children[parent[n]].push_back(n);
+            }
+            for (int n=0; n<numNodes; ++n) {
+                auto &ch=children[n];
+                std::sort(ch.begin(),ch.end(),[&](int a,int b) {
+                    return weight[a]!=weight[b] ? weight[a]<weight[b] : a<b;
+                });
+            }
+            std::vector<int> dfs={0};
+            while (!dfs.empty()) {
+                const int n=dfs.back();
+                dfs.pop_back();
+                for (int b : attached[n]) {
+                    need(b);
+                    flushTips();
+                }
+                const auto &ch=children[n];
+                for (auto it=ch.rbegin(); it!=ch.rend(); ++it) dfs.push_back(*it);
+            }
         }
-        while (g<int(plan.gradients.size())) derivative(g++);
+        if (!fixed && (plan.scores.size()>1 || !plan.gradients.empty())) {
+            if (!plan.scores.empty()) {
+                inRootScore=true;
+                emitScore(0);
+                flushTips();
+                inRootScore=false;
+            }
+            std::vector<int> downNode(plan.slots,0), parent(1,0), depth(1,0);
+            auto deeper=[&](int a, int b) {
+                if (!a) return b;
+                if (!b) return a;
+                return depth[a]!=depth[b] ? (depth[a]>depth[b] ? a : b) : (a>b ? a : b);
+            };
+            for (int i=first; i<int(plan.sends.size()); ++i) {
+                const Send &s=plan.sends[i];
+                if (!uses[s.out] || address[s.out]>=0 || rematTip[s.out]) continue;
+                int bestP=0;
+                for (int inp : {s.a,s.b})
+                    if (inp>=0) bestP=deeper(bestP,downNode[inp]);
+                const bool isDownTree=(s.matrix>=0 && s.matrix<plan.matrices) &&
+                                      (!plan.order || s.out<plan.base);
+                if (isDownTree) {
+                    const int node=int(parent.size());
+                    downNode[s.out]=node;
+                    parent.push_back(bestP);
+                    depth.push_back(bestP ? depth[bestP]+1 : 1);
+                } else {
+                    downNode[s.out]=bestP;
+                }
+            }
+            const int numNodes=int(parent.size());
+            std::vector<std::vector<int>> attachedScores(numNodes), attachedGrads(numNodes), children(numNodes);
+            const int candCount=int(plan.scores.size())-1;
+            const int groupedWidth=(candCount>0 && !plan.gradients.empty() &&
+                                    int(plan.gradients.size())%candCount==0)
+                                   ? int(plan.gradients.size())/candCount : 0;
+            for (int k=1; k<int(plan.scores.size()); ++k) {
+                const Score &s=plan.scores[k];
+                int best=0;
+                for (int inp : {s.a,s.b,s.c,s.d})
+                    if (inp>=0) best=deeper(best,downNode[inp]);
+                if (groupedWidth) {
+                    const int g0=(k-1)*groupedWidth;
+                    for (int g=g0; g<g0+groupedWidth; ++g) {
+                        const Derivative &d=plan.gradients[g];
+                        for (int inp : {d.a,d.b,d.c})
+                            if (inp>=0) best=deeper(best,downNode[inp]);
+                    }
+                }
+                attachedScores[best].push_back(k);
+            }
+            if (!groupedWidth) {
+                for (int g=0; g<int(plan.gradients.size()); ++g) {
+                    const Derivative &d=plan.gradients[g];
+                    int best=0;
+                    for (int inp : {d.a,d.b,d.c})
+                        if (inp>=0) best=deeper(best,downNode[inp]);
+                    attachedGrads[best].push_back(g);
+                }
+            }
+            std::vector<int> weight(numNodes,1);
+            for (int n=numNodes-1; n>=1; --n) {
+                weight[n]+=int(attachedScores[n].size()*(groupedWidth+1)+attachedGrads[n].size());
+                weight[parent[n]]+=weight[n];
+                children[parent[n]].push_back(n);
+            }
+            for (int n=0; n<numNodes; ++n) {
+                auto &ch=children[n];
+                std::sort(ch.begin(),ch.end(),[&](int a,int b) {
+                    return weight[a]!=weight[b] ? weight[a]<weight[b] : a<b;
+                });
+            }
+            std::vector<int> dfs={0};
+            while (!dfs.empty()) {
+                const int n=dfs.back();
+                dfs.pop_back();
+                for (int k : attachedScores[n]) {
+                    emitScore(k);
+                    if (groupedWidth) {
+                        const int g0=(k-1)*groupedWidth;
+                        for (int g=g0; g<g0+groupedWidth; ++g) emitDerivative(g);
+                    }
+                    flushTips();
+                }
+                for (int g : attachedGrads[n]) {
+                    emitDerivative(g);
+                    flushTips();
+                }
+                const auto &ch=children[n];
+                for (auto it=ch.rbegin(); it!=ch.rend(); ++it) dfs.push_back(*it);
+            }
+        } else {
+            int g=0;
+            const int width=plan.branches;
+            for (int k=0; k<int(plan.scores.size()); ++k) {
+                inRootScore=(!fixed && k==0);
+                emitScore(k);
+                inRootScore=false;
+                while (g<k*width) emitDerivative(g++);
+                flushTips();
+            }
+            while (g<int(plan.gradients.size())) {
+                emitDerivative(g++);
+                flushTips();
+            }
+        }
     }
 };
 
@@ -692,15 +1045,28 @@ template<int S> class Search {
     void scores(const M &a, const M &b, const M &c, const M *d, double *out) const {
         Mixture mix(a,b,c,d);
         alignas(64) double sum[widthCPU] = {};
-        for (int r=0; r<4; ++r)
-            for (int i=0; i<S; ++i) {
-                #pragma omp simd simdlen(8)
-                for (int j=0; j<widthCPU; ++j)
-                    sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
-                              (d ? d->v[r][i][j] : 1)*mix.weight[r][j];
-            }
-        for (int j=0; j<widthCPU; ++j)
-            out[j] = deterministic_log(0.25*sum[j]) - logScale*mix.common[j];
+        if (d) {
+            for (int r=0; r<4; ++r)
+                for (int i=0; i<S; ++i) {
+                    #pragma omp simd simdlen(8)
+                    for (int j=0; j<widthCPU; ++j)
+                        sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
+                                  d->v[r][i][j]*mix.weight[r][j];
+                }
+        } else {
+            for (int r=0; r<4; ++r)
+                for (int i=0; i<S; ++i) {
+                    #pragma omp simd simdlen(8)
+                    for (int j=0; j<widthCPU; ++j)
+                        sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
+                                  mix.weight[r][j];
+                }
+        }
+        #pragma omp simd
+        for (int j=0; j<widthCPU; ++j) sum[j] *= 0.25;
+        deterministic_log_batch(sum, out, widthCPU);
+        #pragma omp simd
+        for (int j=0; j<widthCPU; ++j) out[j] -= logScale*mix.common[j];
     }
 
     struct Messages {
@@ -753,14 +1119,13 @@ template<int S> class Search {
         const int threads=omp_get_max_threads();
         const int blocks = (samples+group-1)/group;
         const size_t entries = size_t(plan.base)*((samples+widthCPU-1)/widthCPU);
-        const size_t budget=size_t(plan.branches ? 16 : 2)<<30;
+        const size_t budget=size_t(plan.branches ? 8 : 2)<<30;
         const bool keep = entries && entries*sizeof(M)<=budget;
         const bool reuse = keep && !plan.order && cached==version && cachedStride==stride;
         if (keep) prefix.update(plan,cachedStride==stride && cache.size()>=entries);
-        if (keep && !reuse) {
-            if (cache.size()<entries) Storage(entries).swap(cache);
-            cached = version;
-            cachedStride = stride;
+        else if (!cache.empty()) {
+            Storage().swap(cache);
+            cached = 0;
         }
         // Distribute individual tiles when a partial team would dominate
         // the last group. Fold them into groups in pattern order below.
@@ -769,6 +1134,20 @@ template<int S> class Search {
         Vec scratch(grain==widthCPU ? size_t(tasks)*2*plan.rows() : 0);
         const CpuProgram program(plan,keep ? plan.base : 0,reuse,prefix);
         workers.resize(threads);
+        const bool bigCache = keep && !reuse && entries*sizeof(M) > (size_t(512)<<20);
+        for (int t=0; t<threads; ++t) {
+            const size_t cap = workers[t].capacity();
+            if (cap > size_t(std::max(program.slots*2, 256)) &&
+                ((bigCache && cap*sizeof(M) > (size_t(64)<<20)) ||
+                 cap*sizeof(M)*size_t(threads) > (size_t(16)<<30)))
+                Storage().swap(workers[t]);
+        }
+        if (keep && !reuse) {
+            const size_t shrinkFloor = std::max(entries*2, (size_t(256)<<20)/sizeof(M));
+            if (cache.size()<entries || cache.capacity()>shrinkFloor) Storage(entries).swap(cache);
+            cached = version;
+            cachedStride = stride;
+        }
         #pragma omp parallel if(tasks>1) num_threads(threads)
         {
             unsigned char buffer[widthCPU];
@@ -1696,8 +2075,9 @@ public:
             model(in), tree(in), patterns(in), log(out),
             matrixId(tree.mate.size()), unique(patterns.weight.size()), tiles((unique+lanes-1)/lanes) {
         size_t observed=0;
-        for (const auto &row : patterns.code)
-            observed+=std::count_if(row.begin(),row.end(),[](unsigned char x){return x<S;});
+        #pragma omp parallel for reduction(+:observed) schedule(static) if(patterns.code.size()>64)
+        for (int i=0; i<int(patterns.code.size()); ++i)
+            observed+=std::count_if(patterns.code[i].begin(),patterns.code[i].end(),[](unsigned char x){return x<S;});
         // With sampled cuts, spend the saved work on observed patterns.
         coverage=exhaustiveWalks(tree.tips,S) ? 1.0 :
                  double(observed)/(unique*double(tree.tips));

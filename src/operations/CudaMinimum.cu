@@ -65,39 +65,56 @@ __global__ void sitePairs(MEProfiles profiles, const CudaQuartet *jobs, CudaDist
     terms[size_t(blockIdx.y)*profiles.sites+pos]=term;
 }
 
+constexpr int distThreads = block + 32;
 __global__ void distancePairs(MEProfiles profiles, const CudaQuartet *jobs, CudaDistance *result) {
     // Consecutive blocks within a quartet evaluate AB, AC, AD, BC, BD, CD.
     const int k = blockIdx.y;
     const int *ids = jobs[blockIdx.x].node;
     const int a = ids[k < 3 ? 0 : k < 5 ? 1 : 2];
     const int b = ids[k < 3 ? k + 1 : k < 5 ? k - 1 : 3];
-    __shared__ CudaDistance terms[block];
-    double sum = 0, weight = 0;
-    for (int first = 0; first < profiles.sites; first += block) {
-        const int pos = first + threadIdx.x;
-        if (pos < profiles.sites) {
-            double wa, wb;
-            int ca, cb;
-            const double *fa = profiles.get(a, pos, ca, wa);
-            const double *fb = profiles.get(b, pos, cb, wb);
-            const double w = wa * wb;
-            double term = 0;
-            if (wa > 0 && wb > 0) {
-                term = ca != gap && cb != gap ? profiles.matrix->distance[ca][cb] :
-                       dot20(fa, fb, profiles.matrix->eigen);
-            }
-            terms[threadIdx.x] = {w * term, w};
+    __shared__ double sdist[20][20], seigen[20];
+    __shared__ CudaDistance terms[2][block];
+    for (int i = threadIdx.x; i < 400; i += blockDim.x)
+        sdist[i / 20][i % 20] = profiles.matrix->distance[i / 20][i % 20];
+    if (threadIdx.x < 20) seigen[threadIdx.x] = profiles.matrix->eigen[threadIdx.x];
+    __syncthreads();
+    auto evalSite = [&](int pos) -> CudaDistance {
+        double wa, wb;
+        int ca, cb;
+        const double *fa = profiles.get(a, pos, ca, wa);
+        const double *fb = profiles.get(b, pos, cb, wb);
+        const double w = wa * wb;
+        double term = 0;
+        if (wa > 0 && wb > 0) {
+            term = ca != gap && cb != gap ? sdist[ca][cb] : dot20(fa, fb, seigen);
         }
-        __syncthreads();
-        if (threadIdx.x == 0) {
-            for (int j = 0; j < min(block, profiles.sites - first); ++j) {
-                sum += terms[j].top;
-                weight += terms[j].weight;
+        return {w * term, w};
+    };
+    const int tiles = (profiles.sites + block - 1) / block;
+    if (tiles > 0 && threadIdx.x < block) {
+        const int pos = threadIdx.x;
+        terms[0][pos] = pos < profiles.sites ? evalSite(pos) : CudaDistance{};
+    }
+    __syncthreads();
+    double sum = 0, weight = 0;
+    for (int t = 0; t < tiles; ++t) {
+        const int nextFirst = (t + 1) * block;
+        if (nextFirst < profiles.sites && threadIdx.x < block) {
+            const int pos = nextFirst + threadIdx.x;
+            terms[(t + 1) & 1][threadIdx.x] = pos < profiles.sites ? evalSite(pos) : CudaDistance{};
+        }
+        if (threadIdx.x == block) {
+            const int n = min(block, profiles.sites - t * block);
+            const CudaDistance *buf = terms[t & 1];
+            #pragma unroll 8
+            for (int j = 0; j < n; ++j) {
+                sum += buf[j].top;
+                weight += buf[j].weight;
             }
         }
         __syncthreads();
     }
-    if (threadIdx.x == 0) result[blockIdx.x * 6 + k] = {sum, weight};
+    if (threadIdx.x == block) result[blockIdx.x * 6 + k] = {sum, weight};
 }
 }
 
@@ -224,7 +241,7 @@ const CudaDistance *CudaMinimum::pairTerms(int count) {
 const CudaDistance *CudaMinimum::distances(int count) {
     auto &s = *storage;
     s.stream.upload(s.work.data(), jobs(), count);
-    distancePairs<<<dim3(count, 6), block, 0, s.stream>>>(s.profiles, s.work.data(), s.results.data());
+    distancePairs<<<dim3(count, 6), distThreads, 0, s.stream>>>(s.profiles, s.work.data(), s.results.data());
     s.stream.download(s.host.data(), s.results.data(), count * 6);
     s.stream.wait();
     s.queued = 0;

@@ -88,6 +88,21 @@ int main() {
         for (int j = 0; j < 20; ++j)
             if (math_detail::bits(out[j]) != math_detail::bits(deterministic_exp(scale * eigen[j]))) return 1;
     }
+    std::vector<double> logIn(1031), logOut(1031);
+    for (int rep = 0; rep < 200; ++rep) {
+        for (size_t j = 0; j < logIn.size(); ++j) {
+            if (rep == 0 && j < 10) {
+                const double specials[] = {-inf, -1.0, -0.0, 0.0, D::denorm_min(), D::min(), 1.0,
+                                           D::max(), inf, D::quiet_NaN()};
+                logIn[j] = specials[j];
+            } else {
+                logIn[j] = (j % 4) ? math_detail::value(bits(rng)) : 1.0 + small(rng);
+            }
+        }
+        deterministic_log_batch(logIn.data(), logOut.data(), int64_t(logIn.size()));
+        for (size_t j = 0; j < logIn.size(); ++j)
+            if (math_detail::bits(logOut[j]) != math_detail::bits(deterministic_log(logIn[j]))) return 1;
+    }
     std::cout << "Maximum observed ULP error vs " << std::numeric_limits<long double>::digits
               << "-bit significand reference: exp " << worstExp << ", log " << worstLog << '\n';
 }

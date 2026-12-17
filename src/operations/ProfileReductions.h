@@ -40,7 +40,7 @@ namespace detail {
 #if defined(__SSE2__) || defined(__AVX__)
     template<>
     struct ProfileBlock<float, 16> {
-        static __m128 term(const float *a) { return _mm_load_ps(a); }
+        static __m128 term(const float *a) { return _mm_loadu_ps(a); }
         static __m128 term(const float *a, const float *b) { return _mm_mul_ps(term(a), term(b)); }
         static __m128 term(const float *a, const float *b, const float *c) { return _mm_mul_ps(term(a, b), term(c)); }
 
@@ -64,7 +64,7 @@ namespace detail {
 
     template<>
     struct ProfileBlock<double, 16> {
-        static __m128d term(const double *a) { return _mm_load_pd(a); }
+        static __m128d term(const double *a) { return _mm_loadu_pd(a); }
         static __m128d term(const double *a, const double *b) { return _mm_mul_pd(term(a), term(b)); }
         static __m128d term(const double *a, const double *b, const double *c) { return _mm_mul_pd(term(a, b), term(c)); }
 
@@ -92,7 +92,7 @@ namespace detail {
 #ifdef __AVX__
     template<>
     struct ProfileBlock<float, 32> : ProfileBlock<float, 16> {
-        static __m256 term(const float *a) { return _mm256_load_ps(a); }
+        static __m256 term(const float *a) { return _mm256_loadu_ps(a); }
         static __m256 term(const float *a, const float *b) { return _mm256_mul_ps(term(a), term(b)); }
         static __m256 term(const float *a, const float *b, const float *c) { return _mm256_mul_ps(term(a, b), term(c)); }
 
@@ -109,7 +109,7 @@ namespace detail {
 
     template<>
     struct ProfileBlock<double, 32> : ProfileBlock<double, 16> {
-        static __m256d term(const double *a) { return _mm256_load_pd(a); }
+        static __m256d term(const double *a) { return _mm256_loadu_pd(a); }
         static __m256d term(const double *a, const double *b) { return _mm256_mul_pd(term(a), term(b)); }
         static __m256d term(const double *a, const double *b, const double *c) { return _mm256_mul_pd(term(a, b), term(c)); }
 
@@ -136,7 +136,7 @@ namespace detail {
 #ifdef __AVX512F__
     template<>
     struct ProfileBlock<float, 64> : ProfileBlock<float, 32> {
-        static __m512 term(const float *a) { return _mm512_load_ps(a); }
+        static __m512 term(const float *a) { return _mm512_loadu_ps(a); }
         static __m512 term(const float *a, const float *b) { return _mm512_mul_ps(term(a), term(b)); }
         static __m512 term(const float *a, const float *b, const float *c) { return _mm512_mul_ps(term(a, b), term(c)); }
 
@@ -151,7 +151,7 @@ namespace detail {
 
     template<>
     struct ProfileBlock<double, 64> : ProfileBlock<double, 32> {
-        static __m512d term(const double *a) { return _mm512_load_pd(a); }
+        static __m512d term(const double *a) { return _mm512_loadu_pd(a); }
         static __m512d term(const double *a, const double *b) { return _mm512_mul_pd(term(a), term(b)); }
         static __m512d term(const double *a, const double *b, const double *c) { return _mm512_mul_pd(term(a, b), term(c)); }
 

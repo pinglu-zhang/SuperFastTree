@@ -64,11 +64,7 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
         // Stream independent cuts through the available quartet scratch.
         // The collar stays frozen across batches just as in one wide wave.
         if (cudaLikelihood().spilled()) {
-            const int batch=likelihood->waveCapacity();
-            for (int i=0; i<int(cuts.size()); i+=batch) {
-                std::vector<int64_t> wave(cuts.begin()+i,cuts.begin()+std::min(i+batch,int(cuts.size())));
-                runCudaCuts(wave,traversal,true,stats,done,changes,maxDelta);
-            }
+            runCudaCuts(cuts, traversal, true, stats, done, changes, maxDelta, likelihood->waveCapacity());
             fetchCollar(traversal);
             return true;
         }
@@ -195,15 +191,17 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
 
 AbsNeighbourJoining(void)::runCudaCuts(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal,
                                         bool ml, std::vector<NNIStats> *stats, int64_t &done,
-                                        int64_t &changes, double &maxDelta) {
+                                        int64_t &changes, double &maxDelta, int maxActive) {
     const bool nni = stats != nullptr;
     struct Cursor {
         int cut, next, branch, current;
         explicit Cursor(int c) : cut(c), next(0), branch(-1), current(-1) {}
     };
+    const int width = maxActive > 0 ? std::min<int>(maxActive, cuts.size()) : int(cuts.size());
     std::vector<Cursor> cursors;
-    for (int cut : cuts) cursors.emplace_back(cut);
-    const int width = cursors.size();
+    cursors.reserve(width);
+    for (int i = 0; i < width; ++i) cursors.emplace_back(cuts[i]);
+    size_t nextCut = width;
     int capacity = std::min<int64_t>(nSeqs, 16 * width);
     CudaQuartets *search = nullptr;
     std::unique_ptr<CudaMinimum> minimum;
@@ -279,7 +277,18 @@ AbsNeighbourJoining(void)::runCudaCuts(const std::vector<int64_t> &cuts, std::ve
         rising.clear();
         for (auto &cursor : cursors) {
             bool rises = false;
-            if (!advance(cursor, rises)) continue;
+            while (!advance(cursor, rises)) {
+                if (nextCut >= cuts.size()) {
+                    cursor.current = -1;
+                    break;
+                }
+                for (int j = 0; j < child[cursor.cut].nChild; ++j)
+                    release(child[cursor.cut].child[j]);
+                release(cursor.cut);
+                cursor = Cursor(cuts[nextCut++]);
+                rises = false;
+            }
+            if (cursor.current < nSeqs) continue;
             int node = cursor.current;
             if (rises) {
                 for (int k = 0; k < 2; ++k) release(child[node].child[k]);

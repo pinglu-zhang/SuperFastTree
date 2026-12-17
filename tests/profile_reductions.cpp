@@ -47,6 +47,26 @@ void check() {
             T actual[] = {simd.vector_sum(a, n), simd.vector_multiply_sum(a, b, n),
                           simd.vector_multiply3_sum(a, b, c, n), simd.vector_dot_product_rot(a, b, c, n)};
             compare("reductions", sums, actual, 4);
+            if (n <= 20) {
+                T uSums[] = {reference.vector_sum(a + 1, n), reference.vector_multiply_sum(a + 1, b + 2, n),
+                             reference.vector_multiply3_sum(a + 1, b + 2, c + 3, n),
+                             reference.vector_dot_product_rot(a + 1, b + 2, c + 3, n)};
+                T uActual[] = {simd.vector_sum(a + 1, n), simd.vector_multiply_sum(a + 1, b + 2, n),
+                               simd.vector_multiply3_sum(a + 1, b + 2, c + 3, n),
+                               simd.vector_dot_product_rot(a + 1, b + 2, c + 3, n)};
+                compare("unaligned reductions", uSums, uActual, 4);
+                std::copy(a, a + capacity, x);
+                std::copy(a, a + capacity, y);
+                reference.vector_multiply(a + 1, b + 2, n, x + 3);
+                simd.vector_multiply(a + 1, b + 2, n, y + 3);
+                reference.vector_add(x + 3, c + 1, n);
+                simd.vector_add(y + 3, c + 1, n);
+                reference.vector_add_mult(x + 3, a + 2, b[0], n);
+                simd.vector_add_mult(y + 3, a + 2, b[0], n);
+                reference.vector_multiply_by(x + 3, a[0], n, x + 3);
+                simd.vector_multiply_by(y + 3, a[0], n, y + 3);
+                compare("unaligned vector ops", x, y, capacity);
+            }
             if (!rep) {
                 // Small integer products are exact in either precision.
                 T expected[4] = {}, ac = 0, bc = 0;

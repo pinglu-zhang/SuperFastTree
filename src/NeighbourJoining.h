@@ -377,7 +377,8 @@ namespace veryfasttree {
         void publishCollar();
         bool cudaRecomputeML();
         void runCudaCuts(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal, bool ml,
-                         std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta);
+                         std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta,
+                         int maxActive = 0);
         bool cudaWaves(const std::vector<int64_t> &cuts, std::vector<ibool> &traversal, bool ml,
                        std::vector<NNIStats> *stats, int64_t &done, int64_t &changes, double &maxDelta);
         void finishCudaHit(Besthit &hit, const CudaDistance &distance, int64_t active);
@@ -927,6 +928,10 @@ namespace veryfasttree {
             double alpha;
             numeric_t *rates;
             double *site_loglk;
+            const double *max_loglk;
+            const double *exp_rel;
+            double *unique_out;
+            int64_t n_unique;
         };
 
         double gammaLogLk(Siteratelk &s, double gamma_loglk_sites[]);

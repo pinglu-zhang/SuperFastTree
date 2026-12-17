@@ -14,6 +14,11 @@ namespace quartet {
 constexpr int inputs = 12;
 constexpr int temporaries = inputs + 4;
 
+__device__ inline double *sharedScratch() {
+    extern __shared__ __align__(32) unsigned char rawShared[];
+    return reinterpret_cast<double *>(rawShared);
+}
+
 // All lanes execute the same scalar search. Prepared searches distribute the
 // products over fixed lanes. One-shot scores retain the original serial fold.
 struct Block {
@@ -26,6 +31,19 @@ struct Block {
     int upLimit;
     double *overflow;
     double *scratchProfiles;
+    int modelOffset;
+
+    __device__ const CudaModel &model() const {
+        return modelOffset > 0 ? *reinterpret_cast<const CudaModel *>(sharedScratch() + modelOffset)
+                               : *tree.model;
+    }
+
+    __device__ void initModel() const {
+        if (modelOffset > 0) {
+            loadCudaModel(*reinterpret_cast<CudaModel *>(sharedScratch() + modelOffset), *tree.model);
+            __syncthreads();
+        }
+    }
 
     __device__ int temporary(int index) const {
         const int base = temporaries * int(blockIdx.x);
@@ -50,43 +68,46 @@ struct Block {
     }
 
     __device__ const double *read(int node, int pos) const {
+        const CudaModel &m = model();
         if (node >= 0 && node < tree.leaves) {
-            return tree.model->freq[tree.codes[(size_t) node * tree.sites + pos]];
+            return m.freq[tree.codes[(size_t) node * tree.sites + pos]];
         }
         const double *v = vectors(node, pos);
-        return isnan(v[0]) ? tree.model->freq[20] : v;
+        return isnan(v[0]) ? m.freq[20] : v;
     }
 
     __device__ void exponentials(double *table, double length) const {
+        const CudaModel &m = model();
         for (int i = threadIdx.x; i < categories * 20; i += blockDim.x) {
             const double rel = fmax(length * rates[i / 20], Constants::MLMinRelBranchLengthDouble);
-            table[i] = deterministic_exp(rel * tree.model->eigen[i % 20]);
+            table[i] = deterministic_exp(rel * m.eigen[i % 20]);
         }
     }
 
     __device__ __noinline__ void posterior(int dest, int a, int b, double lenA, double lenB) const {
-        extern __shared__ double scratch[];
+        double *scratch = sharedScratch();
         double *expA = scratch, *expB = expA + categories * 20;
         exponentials(expA, fmax(lenA, Constants::MLMinBranchLengthDouble));
         exponentials(expB, fmax(lenB, Constants::MLMinBranchLengthDouble));
         __syncthreads();
+        const CudaModel &m = model();
         // Standalone profile jobs span multiple blocks along the alignment.
         // Inside a branch search the same block owns all positions.
         for (int p = blockIdx.y * blockDim.x + threadIdx.x; p < tree.sites; p += blockDim.x * gridDim.y) {
             const double *left = read(a, p), *right = read(b, p);
             double *out = vectors(dest, p);
-            if (left == tree.model->freq[20] && right == tree.model->freq[20]) {
+            if (left == m.freq[20] && right == m.freq[20]) {
                 out[0] = CUDART_NAN;
             } else {
                 const int offset = 20 * ratecat[p];
-                posterior20(*tree.model, left, right, expA + offset, expB + offset, out);
+                posterior20(m, left, right, expA + offset, expB + offset, out);
             }
         }
         __syncthreads();
     }
 
     __device__ double *products() const {
-        extern __shared__ double scratch[];
+        double *scratch = sharedScratch();
         // One-shot site terms are written only after the last use of a
         // prepared pair, so both can follow the exponential table.
         return sharedProducts ? scratch + categories * 20 : vectors(temporary(3), 0);
@@ -94,9 +115,10 @@ struct Block {
 
     __device__ void preparePair(int a, int b) const {
         double *product = products();
+        const double *gap = model().freq[20];
         for (int p = threadIdx.x; p < tree.sites; p += blockDim.x) {
             const double *left = read(a, p), *right = read(b, p);
-            if (left == tree.model->freq[20] && right == tree.model->freq[20]) {
+            if (left == gap && right == gap) {
                 product[p] = CUDART_NAN;
                 continue;
             }
@@ -110,12 +132,13 @@ struct Block {
     template<bool prepared = false>
     __device__ __noinline__ double pair(int a, int b, double length, double *sites = nullptr,
                                         bool first = false) const {
-        extern __shared__ double scratch[];
+        double *scratch = sharedScratch();
         // The transposed product bank also holds the ordered one-shot terms.
         // For wide inputs this bank is in global memory, private to this trial.
         double *terms = products();
         exponentials(scratch, length);
         __syncthreads();
+        const double *gap = model().freq[20];
         double partial = 1.0;
         int power = 0;
         for (int p = threadIdx.x; p < tree.sites; p += blockDim.x) {
@@ -131,7 +154,7 @@ struct Block {
                 }
             } else {
                 const double *left = read(a, p), *right = read(b, p);
-                if (left != tree.model->freq[20] || right != tree.model->freq[20])
+                if (left != gap || right != gap)
                     value = dot20(exp, left, right);
             }
             if (prepared) partial = normalizedProduct(partial * value, power);
@@ -279,11 +302,13 @@ __global__ void gatherInputs(Block block, const CudaQuartet *jobs) {
 }
 
 __global__ void prepareUp(Block block, const CudaQuartet *jobs) {
+    block.initModel();
     const CudaQuartet &q = jobs[blockIdx.x];
     block.posterior(q.node[0], q.node[2], q.node[3], q.length[2], q.length[3]);
 }
 
 __global__ void scoreCherries(Block block, CudaQuartet *jobs) {
+    block.initModel();
     auto &q = jobs[blockIdx.x];
     block.posterior(q.node[0], q.node[2], q.node[3], q.length[2], q.length[3]);
     const double score = block.pair(q.node[2], q.node[3], q.length[2] + q.length[3]);
@@ -291,6 +316,7 @@ __global__ void scoreCherries(Block block, CudaQuartet *jobs) {
 }
 
 __global__ void optimizeLengths(Block block, CudaQuartet *jobs) {
+    block.initModel();
     CudaQuartet &q = jobs[blockIdx.x];
     double len[3] = {q.length[0], q.length[1], q.length[2]};
     const int other = block.temporary(0);
@@ -303,7 +329,13 @@ __global__ void optimizeLengths(Block block, CudaQuartet *jobs) {
         }
     }
     if (q.node[3] >= 0) {
-        block.posterior(q.node[3], nodes[0], nodes[1], len[0], len[1]);
+        const int dst = block.input(q.node[3], 3);
+        block.posterior(dst, nodes[0], nodes[1], len[0], len[1]);
+        if (dst != q.node[3]) {
+            const auto *from = block.vectors(dst, 0);
+            auto *to = block.vectors(q.node[3], 0);
+            for (int i = threadIdx.x; i < block.tree.sites * 20; i += blockDim.x) to[i] = from[i];
+        }
     }
     if (threadIdx.x == 0) {
         for (int i = 0; i < 3; ++i) {
@@ -313,6 +345,7 @@ __global__ void optimizeLengths(Block block, CudaQuartet *jobs) {
 }
 
 __global__ void testSplits(Block block, CudaQuartet *jobs, double *rows) {
+    block.initModel();
     CudaQuartet &q = jobs[blockIdx.x];
     const int a = block.input(q.node[0], 0), b = block.input(q.node[1], 1);
     const int c = block.input(q.node[2], 2), d = block.input(q.node[3], 3);
@@ -350,6 +383,7 @@ __global__ void testCenter(Block block, CudaQuartet *jobs, Trials *trials, int r
     CudaQuartet &q = jobs[blockIdx.x];
     Trials &t = trials[blockIdx.x];
     if (round && !t.active) return;
+    block.initModel();
     const int a = block.input(q.node[0], 0), b = block.input(q.node[1], 1);
     const int c = block.input(q.node[2], 2), d = block.input(q.node[3], 3);
     const auto *l = round ? t.length[0] : q.length;
@@ -385,6 +419,7 @@ __global__ void optimizeNNI(Block block, const CudaQuartet *jobs, Trials *trials
     const int k = blockIdx.z;
     Trials &t = trials[blockIdx.x];
     if (!(t.active & (1u << k))) return;
+    block.initModel();
     const auto &q = jobs[blockIdx.x];
     const int a = block.input(q.node[0], 0), b = block.input(q.node[1], 1);
     const int c = block.input(q.node[2], 2), d = block.input(q.node[3], 3);
