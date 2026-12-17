@@ -86,6 +86,7 @@ def compare(rows):
     for r in rows:
         k = key(r)
         assert r['suite'] in ('grid', 'main', 'control', 'luca', 'trial', 'wide5', 'wide6')
+        assert r['selected'] == ('CUDA' if r['backend'] == 'AUTO' else r['backend']), k
         assert r['seconds'] > 0 and 0 < r['rss_mib'] < 179*1024
         assert 0 <= r['vram_mib'] <= 97887 and 0 < r['patterns'] <= r['sites']
         assert all(re.fullmatch('[0-9a-f]{64}', r[q]) for q in ('sha256', 'binary', 'input_sha256'))
@@ -97,7 +98,7 @@ def compare(rows):
         else:
             previous = (old_grid if r['suite'] == 'grid' else prev)[k]
         assert r['sha256'] == previous['sha256'], (k, r['sha256'])
-        for name in ('native_g4', 'gamma20', 'patterns', 'sites'):
+        for name in ('native_g4', 'gamma20', 'patterns', 'sites', 'alpha', 'sweeps', 'max_visits'):
             assert float(previous[name]) == r[name], (k, name, previous[name], r[name])
         if r['suite'] != 'grid':
             verify_metrics(dict(r, backend='CUDA') if r['suite'].startswith('wide') else r, refs)
@@ -128,11 +129,11 @@ def complete(rows):
         if ref['suite'] != 'trial':
             continue
         current = (luca if key(ref) in luca else main)[key(ref)]
-        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'metrics'):
+        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'alpha', 'sweeps', 'max_visits', 'metrics'):
             assert current[field] == ref[field], (key(ref), field)
     for k, ref in controls.items():
         current = (luca if k in luca else main)[k]
-        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'metrics'):
+        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'alpha', 'sweeps', 'max_visits', 'metrics'):
             assert current[field] == ref[field], (k, field)
         assert ref['revision'] == '52c5e46' and ref['binary'] in {r['binary'] for r in prev.values()}
     assert set(luca) == {('lp161', 'CUDA', 16), ('lp510', 'CUDA', 16)} and set(luca) <= set(controls)
@@ -171,10 +172,10 @@ def tables(rows):
         for k, r in sorted(data.items()):
             ref = base.get(k)
             t = float(ref['seconds']) if ref else None
-            results.append([*k, r['host'], r['revision'], r['taxa'], r['sites'], r['patterns'],
+            results.append([*k, r['selected'], r['host'], r['revision'], r['taxa'], r['sites'], r['patterns'],
                             t, r['seconds'], round(t/r['seconds'], 4) if t else None,
                             r['rss_mib'], r['vram_mib'], r['native_g4'], r['gamma20'], r['sha256']])
-        save(name, 'case backend threads host revision taxa sites patterns stage5_s stage6_s speedup rss_mib vram_mib native_g4 gamma20 sha256'.split(), results)
+        save(name, 'case backend threads selected host revision taxa sites patterns stage5_s stage6_s speedup rss_mib vram_mib native_g4 gamma20 sha256'.split(), results)
     fields = 'case backend threads host suite revision seconds rss_mib vram_mib sha256'.split()
     save('controls', fields,
          ([r[k] for k in fields] for r in rows if r['suite'] in ('control', 'trial')))
@@ -192,8 +193,52 @@ def tables(rows):
     return out
 
 
+
+def check_validation():
+    def read(stem):
+        with (ROOT/(stem+'.tsv')).open() as f:
+            return list(csv.DictReader(f, delimiter='	'))
+
+    tests = read('tests')
+    passed = {(r['suite'], r['target']): r for r in tests}
+    assert len(passed) == len(tests) == 34
+    common = {'profile_reductions', 'deterministic_math', 'gamma_tree'}
+    cuda = {'cuda_gamma', 'cuda_likelihood', 'cuda_minimum', 'cuda_joining'}
+    for name, targets in (
+        ('release', common | cuda | {'determinism', 'cuda_parity', 'cuda_quartets'}),
+        ('avx2', common), ('sanitized', common),
+        ('memcheck', cuda | {'nt', 'aa'}), ('synccheck', cuda | {'nt', 'aa'}),
+        ('avx2-cli', {'nt', 'aa', 'gene'}), ('san-cli', {'nt', 'aa', 'gene'}),
+    ):
+        for test in targets:
+            result = passed[name, test]
+            assert result['result'] == ('0 errors' if name in ('memcheck', 'synccheck') else 'pass')
+    gold = {r['case']: r['sha256'] for r in table('grid')}
+    for label in ('san-cli', 'avx2-cli'):
+        assert passed[label, 'nt']['sha256'] == gold['nt']
+        assert passed[label, 'gene']['sha256'] == gold['WhelA7__Gene_0975.aln']
+    for case in ('nt', 'aa'):
+        assert passed['memcheck', case]['sha256'] == passed['synccheck', case]['sha256']
+    for label in ('san-cli', 'avx2-cli'):
+        assert passed[label, 'aa']['sha256'] == passed['memcheck', 'aa']['sha256']
+    kernels = read('kernels')
+    assert {(r['revision'], r['kernel']) for r in kernels} == {
+        ('52c5e46', 'propagate'), ('52c5e46', 'differentiate'),
+        ('f6d7862', 'propagate'), ('f6d7862', 'differentiate'), ('f6d7862', 'expandMatrices')}
+    events = read('landmarks')
+    original = [r['event'] for r in table('bac_timing')
+                if r['build'] == 'stage5' and r['event'].startswith('G4 ')]
+    actual = [r['event'] for r in events if r['event'].startswith('G4 ')]
+    assert actual == original
+    samples = read('activity')
+    assert {r['phase'] for r in samples} == {'NJ', 'ME', 'CAT', 'G4', 'scaling'}
+    assert all(0 <= int(r['gpu_pct']) <= 100 for r in samples)
+    print('34 test records verified. bac120 G4 event sequence matches Stage 5.')
+
+
 if __name__ == '__main__':
     cli()
+    check_validation()
     source = [Path(p) for p in sys.argv[1:]] or [ROOT/'records.jsonl']
     rows = sorted((json.loads(line) for path in source for line in path.read_text().splitlines()),
                   key=lambda r: (r['suite'], *key(r)))
