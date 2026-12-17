@@ -37,7 +37,7 @@ int main() {
         }
         addresses.push_back(codes[j].data());
     }
-    CudaMinimum engine(n, sites, matrix, addresses, 4);
+    CudaMinimum engine(n, sites, matrix, addresses, 6);
     // Two levels, with both downward and up-profile destinations in each.
     const int children[6][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {8, 9}, {10, 11}};
     const int ids[6] = {8, 9, -1, -2, 10, -3};
@@ -78,9 +78,21 @@ int main() {
             if (i == 3) engine.transfer(ids[i], 1, true);
         }
     }
+    // The walk path builds an immutable version and commits it into a
+    // downward slot. The following quartet consumes the committed row.
+    engine.averagePair(-4,8,9);
+    engine.publish(10,-4);
     const int nodes[4] = {0, 7, 12, 13};
     for (int i = 0; i < 4; ++i) engine.jobs()[0].node[i] = deviceId(nodes[i]);
     const auto *result = engine.distances(1);
+    int slot=0;
+    for (int j=0; j<4; ++j)
+        for (int h=j+1; h<4; ++h) {
+            auto *pair=engine.jobs()[slot++].node;
+            pair[0]=deviceId(nodes[j]);
+            pair[1]=deviceId(nodes[h]);
+        }
+    const auto *terms=engine.pairTerms(6);
     int k = 0;
     for (int j = 0; j < 4; ++j) {
         for (int h = j + 1; h < 4; ++h, ++k) {
@@ -94,7 +106,12 @@ int main() {
                     den += weight;
                 }
             }
-            if (result[k].top != sum || result[k].weight != den) {
+            double wide=0., weight=0.;
+            for (int p=0; p<sites; ++p) {
+                wide+=terms[k*sites+p].top;
+                weight+=terms[k*sites+p].weight;
+            }
+            if (wide!=sum || weight!=den || result[k].top != sum || result[k].weight != den) {
                 std::cerr << "ME distance mismatch at pair " << k << '\n';
                 return 1;
             }

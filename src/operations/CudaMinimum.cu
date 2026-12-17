@@ -31,15 +31,38 @@ struct MEProfiles {
     }
 };
 
-__global__ void average(MEProfiles profiles, const CudaQuartet *jobs) {
-    const int pos = blockIdx.y * blockDim.x + threadIdx.x;
+__device__ void averageAt(MEProfiles profiles, const int *ids, int pos) {
     if (pos >= profiles.sites) return;
-    const int *ids = jobs[blockIdx.x].node;
     int ca, cb;
     double wa, wb;
     const double *fa = profiles.get(ids[2], pos, ca, wa);
     const double *fb = profiles.get(ids[3], pos, cb, wb);
     weightedJoin(profiles.at(ids[0], pos), *profiles.matrix, ca, wa, fa, cb, wb, fb, 0.5);
+}
+
+__global__ void average(MEProfiles profiles, const CudaQuartet *jobs) {
+    averageAt(profiles,jobs[blockIdx.x].node,blockIdx.y*blockDim.x+threadIdx.x);
+}
+
+__global__ void averageRow(MEProfiles profiles, CudaQuartet job) {
+    averageAt(profiles,job.node,blockIdx.x*blockDim.x+threadIdx.x);
+}
+
+__global__ void sitePairs(MEProfiles profiles, const CudaQuartet *jobs, CudaDistance *terms) {
+    const int pos=blockIdx.x*blockDim.x+threadIdx.x;
+    if (pos>=profiles.sites) return;
+    const auto *ids=jobs[blockIdx.y].node;
+    double wa,wb;
+    int ca,cb;
+    const auto *a=profiles.get(ids[0],pos,ca,wa);
+    const auto *b=profiles.get(ids[1],pos,cb,wb);
+    CudaDistance term{};
+    if (wa>0 && wb>0) {
+        term.weight=wa*wb;
+        term.top=term.weight*(ca!=gap && cb!=gap ? profiles.matrix->distance[ca][cb]
+                                                   : dot20(a,b,profiles.matrix->eigen));
+    }
+    terms[size_t(blockIdx.y)*profiles.sites+pos]=term;
 }
 
 __global__ void distancePairs(MEProfiles profiles, const CudaQuartet *jobs, CudaDistance *result) {
@@ -90,6 +113,8 @@ struct CudaMinimum::Storage {
     PinnedBuffer<CudaQuartet> queue, pending;
     size_t queued = 0;
     PinnedBuffer<CudaDistance> host;
+    std::unique_ptr<DeviceBuffer<CudaDistance>> terms;
+    std::unique_ptr<PinnedBuffer<CudaDistance>> hostTerms;
     MEProfiles profiles;
     Storage(int n, int l, int cap, int upCapacity)
         : chunkSize(std::min(n, std::max(1, int((16ULL << 20) / (size_t(l) * sizeof(CudaSite)))))),
@@ -105,6 +130,18 @@ bool CudaMinimum::fits(int n, int l) {
     // one ancestor slot per internal node, plus the downward tree and codes.
     const size_t bytes = size_t(n) * l * (3 * sizeof(CudaSite) + 1);
     return bytes <= available * 3 / 4;
+}
+
+bool CudaMinimum::fitsWalk(int n, int l, int scratch) {
+    int device, sms;
+    cudaCheck(cudaGetDevice(&device));
+    cudaCheck(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device));
+    // A single profile has to expose at least one block per SM.
+    if (l<sms*block) return false;
+    size_t available,total;
+    cudaCheck(cudaMemGetInfo(&available,&total));
+    const size_t bytes=size_t(l)*(n+(size_t(n)+scratch)*sizeof(CudaSite)+6*sizeof(CudaDistance));
+    return bytes<=available*3/4;
 }
 
 CudaMinimum::CudaMinimum(int n, int l, const CudaDistanceMatrix &matrix,
@@ -151,6 +188,37 @@ void CudaMinimum::prepareUp(int count) {
     s.stream.upload(s.work.data(), batch, count);
     average<<<dim3(count, (s.profiles.sites + block - 1) / block), block, 0, s.stream>>>(
         s.profiles, s.work.data());
+}
+
+void CudaMinimum::averagePair(int dest, int a, int b) {
+    auto &s=*storage;
+    CudaQuartet job{};
+    job.node[0]=dest;
+    job.node[2]=a;
+    job.node[3]=b;
+    averageRow<<<(s.profiles.sites+block-1)/block,block,0,s.stream>>>(s.profiles,job);
+}
+
+void CudaMinimum::publish(int dest, int source) {
+    auto &s=*storage;
+    const size_t n=s.profiles.sites;
+    cudaCheck(cudaMemcpyAsync(s.down.data()+size_t(dest-s.profiles.leaves)*n,
+                              s.up.data()+size_t(-source-1)*n,n*sizeof(CudaSite),
+                              cudaMemcpyDeviceToDevice,s.stream));
+}
+
+const CudaDistance *CudaMinimum::pairTerms(int count) {
+    auto &s=*storage;
+    const size_t n=s.profiles.sites;
+    if (!s.terms) {
+        s.terms.reset(new DeviceBuffer<CudaDistance>(6*n));
+        s.hostTerms.reset(new PinnedBuffer<CudaDistance>(6*n));
+    }
+    s.stream.upload(s.work.data(),jobs(),count);
+    sitePairs<<<dim3((n+block-1)/block,count),block,0,s.stream>>>(s.profiles,s.work.data(),s.terms->data());
+    s.stream.download(s.hostTerms->data(),s.terms->data(),count*n);
+    s.stream.wait();
+    return s.hostTerms->data();
 }
 
 const CudaDistance *CudaMinimum::distances(int count) {
