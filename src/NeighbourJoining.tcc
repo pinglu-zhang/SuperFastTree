@@ -6934,6 +6934,25 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
     const int64_t cacheSize = std::min<size_t>(128, 1 + (8 << 20) / (profileBytes + 1));
     // Each step and its possible rollback change at most two averages each.
     std::vector<Average> edits(cacheSize + 4 * options.maxSPRLength);
+#if USE_CUDA
+    // For an unpartitioned wide sweep the live downward tree and all
+    // transient versions fit together. Keep the existing version graph,
+    // including its rollback order. A pooled profile keeps its device
+    // slot for its entire lifetime even when ownership changes.
+    std::unique_ptr<CudaMinimum> walk;
+    std::unordered_map<Profile *,int> address;
+    int nextSlot=0;
+    const int64_t scratch=nSeqs+cacheSize+edits.size();
+    if (cut==root && int64_t(order.size())==maxnode-1 && options.extension=="CUDA" &&
+        sizeof(numeric_t)==sizeof(double) && options.nCodes==20 && matrix && !nCons &&
+        !options.diskComputing && CudaMinimum::fitsWalk(nSeqs,nPos,scratch)) {
+        std::vector<const char *> leaves;
+        for (int i=0; i<nSeqs; ++i) leaves.push_back(profiles[i].codes);
+        for (int i=0; i<maxnode; ++i) address.emplace(&profiles[i],i);
+        walk.reset(new CudaMinimum(nSeqs,nPos,cudaDistanceMatrix(),leaves,6,scratch));
+        transferMinimum(*walk,true);
+    }
+#endif
     auto id = [&](int64_t ref) { return ref < 0 ? nodeID[-ref - 1] : edits[ref].id; };
     // Rejected SPR chains often restore an average constructed earlier in
     // this same batch. Reuse its immutable inputs and any materialized data.
@@ -6986,6 +7005,13 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
             return true;
         }
         if (pool.empty()) {
+#if USE_CUDA
+            if (walk) {
+                value=make_unique2<Profile>(0,0);
+                address.emplace(value.get(),--nextSlot);
+                return false;
+            }
+#endif
             value = make_unique2<Profile>(nPos, nCons, nPos * nCodeSize);
         } else {
             value = std::move(pool.back());
@@ -6994,6 +7020,12 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
         return false;
     };
     auto average = [&](Profile &out, Profile &x, Profile &y) {
+#if USE_CUDA
+        if (walk) {
+            walk->averagePair(address.at(&out),address.at(&x),address.at(&y));
+            return;
+        }
+#endif
         if (!distanceMatrix || options.nCodes != 20 || nCons) {
             averageProfile(out, x, y, 0.5);
             return;
@@ -7048,22 +7080,28 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
             Average &edit = edits[i];
             const int64_t node = edit.node;
             if (version[node] == i) {
-                Profile &out = profiles[node], &in = *edit.value;
-                out.nVectors = in.nVectors;
-                out.nGaps = in.nGaps;
-                if (out.codeDistSize) {
-                    out.setCodeDistSize(0);
-                }
-                const size_t size = out.nVectors * nCodeSize;
-                if (out.storeLevel == 2 || out.vectorsSize != size) {
-                    out.setVectorSize(size, 0, true);
-                }
-                std::copy_n(in.weights, nPos, out.weights);
-                std::copy_n(in.codes, nPos, out.codes);
-                std::copy_n(in.vectors, size, out.vectors);
-                if (nCons) {
-                    std::copy_n(in.nOn, nCons, out.nOn);
-                    std::copy_n(in.nOff, nCons, out.nOff);
+#if USE_CUDA
+                if (walk) walk->publish(node,address.at(edit.value.get()));
+                else
+#endif
+                {
+                    Profile &out = profiles[node], &in = *edit.value;
+                    out.nVectors = in.nVectors;
+                    out.nGaps = in.nGaps;
+                    if (out.codeDistSize) {
+                        out.setCodeDistSize(0);
+                    }
+                    const size_t size = out.nVectors * nCodeSize;
+                    if (out.storeLevel == 2 || out.vectorsSize != size) {
+                        out.allocateVectors(size,true);
+                    }
+                    std::copy_n(in.weights, nPos, out.weights);
+                    std::copy_n(in.codes, nPos, out.codes);
+                    std::copy_n(in.vectors, size, out.vectors);
+                    if (nCons) {
+                        std::copy_n(in.nOn, nCons, out.nOn);
+                        std::copy_n(in.nOff, nCons, out.nOff);
+                    }
                 }
                 publish(node, edit.id);
             }
@@ -7191,6 +7229,27 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
         }
         // No nested teams inside cuts, and no workers waiting through swaps
         // and cache hits. Only split long batches of misses in the root pass.
+#if USE_CUDA
+        if (walk && pending) {
+            for (int j=0; j<pending; ++j) {
+                auto *pair=walk->jobs()[j].node;
+                pair[0]=address.at(q[a[todo[j]]]);
+                pair[1]=address.at(q[b[todo[j]]]);
+            }
+            const auto *terms=walk->pairTerms(pending);
+            #pragma omp parallel for schedule(static) num_threads(std::min(pending,options.threads))
+            for (int j=0; j<pending; ++j) {
+                double top=0., weight=0.;
+                const auto *row=terms+j*nPos;
+                for (int64_t i=0; i<nPos; ++i) {
+                    top+=row[i].top;
+                    weight+=row[i].weight;
+                }
+                hits[todo[j]].weight=weight>0 ? weight : .01;
+                hits[todo[j]].dist=weight>0 ? top/weight : 1.;
+            }
+        } else
+#endif
         if (cut == root && nPos >= 512 && pending > 1 && pending * nPos >= 4096 && options.threads > 1) {
             const int workers = std::min(pending, options.threads);
             #pragma omp parallel for schedule(static) num_threads(workers)
@@ -7271,7 +7330,11 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
                 for (int64_t p = parent[move]; p != cut; p = parent[p]) {
                     const uint64_t key = averageID(nodeID[child[p].child[0]], nodeID[child[p].child[1]]);
                     if (key != nodeID[p]) {
-                        recomputeProfile(upProfiles, p, false);
+#if USE_CUDA
+                        if (walk) walk->averagePair(p,child[p].child[0],child[p].child[1]);
+                        else
+#endif
+                            recomputeProfile(upProfiles, p, false);
                         publish(p, key);
                     }
                 }
@@ -7280,6 +7343,9 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
         }
     }
     commit();
+#if USE_CUDA
+    if (walk) transferMinimum(*walk,false);
+#endif
     for (int64_t p : active) upProfiles[p].reset();
     for (int64_t p : work.changed) nodeID[p] = p + 1;
     work.changed.clear();
