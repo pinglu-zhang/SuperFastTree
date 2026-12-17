@@ -1,0 +1,119 @@
+build	wall_s	event
+extended	587.79	Initial topology in 587.79 seconds
+extended	976.07	Total branch-length 4225.000 after 976.07 sec
+extended	2819.11	Optimize all lengths: LogLk = -151413803.815 Time 2819.11
+extended	6683.18	G4 SPR walks 335318 visits 9137056 max depth 77 candidates 71166
+extended	6729.83	G4 SPR sweep 1 stride 1 LogLk -151691504.497
+extended	6863.58	G4 SPR walks 335613 visits 9152192 max depth 79 candidates 71166
+extended	6936.49	G4 SPR sweep 2 stride 1 LogLk -151685673.673
+extended	7059.28	G4 five-branch candidates 80984
+extended	7352.75	G4 five-branch NNI LogLk -151680283.006
+extended	7373.79	G4 five-branch candidates 4045
+extended	7410.26	G4 five-branch NNI LogLk -151678615.454
+extended	7431.3	G4 five-branch candidates 1744
+extended	7459.55	G4 five-branch NNI LogLk -151677991.121
+extended	7480.39	G4 five-branch candidates 1744
+extended	7508.64	G4 five-branch NNI LogLk -151677794.657
+extended	7529.69	G4 five-branch candidates 694
+extended	7556.94	G4 five-branch NNI LogLk -151677731.385
+extended	7577.98	G4 five-branch candidates 356
+extended	7604.83	G4 five-branch NNI LogLk -151677709.565
+extended	7626.47	G4 five-branch candidates 230
+extended	7658.73	G4 five-branch NNI LogLk -151677698.525
+extended	7679.77	G4 five-branch candidates 182
+extended	7713.47	G4 five-branch NNI LogLk -151677694.996
+extended	7734.51	G4 five-branch candidates 144
+extended	7768.41	G4 five-branch NNI LogLk -151677691.956
+extended	7789.46	G4 five-branch candidates 102
+extended	7823.58	G4 five-branch NNI LogLk -151677690.289
+extended	7844.63	G4 five-branch candidates 52
+extended	7863.46	G4 five-branch candidates 80681
+extended	8235.3	G4 five-branch NNI LogLk -151677431.872
+extended	8256.34	G4 five-branch candidates 1744
+extended	8284.58	G4 five-branch NNI LogLk -151677211.838
+extended	8305.61	G4 five-branch candidates 778
+extended	8333.46	G4 five-branch NNI LogLk -151677173.763
+extended	8354.49	G4 five-branch candidates 286
+extended	8381.94	G4 five-branch NNI LogLk -151677138.3
+extended	8402.97	G4 five-branch candidates 80
+extended	8428.82	G4 five-branch NNI LogLk -151677136.781
+extended	8449.85	G4 five-branch candidates 32
+extended	8469.08	G4 five-branch candidates 80649
+extended	8831.63	G4 five-branch NNI LogLk -151677098.44
+extended	8852.67	G4 five-branch candidates 578
+extended	8879.11	G4 five-branch NNI LogLk -151677069.735
+extended	8900.14	G4 five-branch candidates 254
+extended	8926.38	G4 five-branch NNI LogLk -151677042.926
+extended	8947.42	G4 five-branch candidates 116
+extended	8973.06	G4 five-branch NNI LogLk -151676976.832
+extended	8994.1	G4 five-branch candidates 40
+extended	9019.54	G4 five-branch NNI LogLk -151676970.304
+extended	9040.57	G4 five-branch candidates 24
+extended	9059.61	G4 five-branch candidates 80638
+extended	9425.22	G4 five-branch NNI LogLk -151676942.137
+extended	9446.26	G4 five-branch candidates 960
+extended	9473.51	G4 five-branch NNI LogLk -151676857.622
+extended	9494.55	G4 five-branch candidates 364
+extended	9522.81	G4 five-branch NNI LogLk -151676789.875
+extended	9544.45	G4 five-branch candidates 110
+extended	9570.7	G4 five-branch NNI LogLk -151676768.5
+extended	9591.76	G4 five-branch candidates 16
+extended	9617.41	G4 five-branch NNI LogLk -151676768.49
+extended	9617.41	G4 incumbent LogLk -151676768.49
+extended	9921.61	G4 SPR walks 333823 visits 9126973 max depth 81 candidates 71166
+extended	9969.28	G4 SPR sweep 1 stride 1 LogLk -151673976.753
+extended	10035.79	G4 SPR walks 334211 visits 9130271 max depth 81 candidates 71166
+extended	10091.27	G4 SPR sweep 2 stride 1 LogLk -151673263.197
+extended	10248.28	G4 SPR walks 333487 visits 9127149 max depth 81 candidates 71166
+extended	10299.37	G4 SPR sweep 3 stride 1 LogLk -151670169.006
+extended	10320.6	G4 five-branch candidates 80544
+extended	10733.17	G4 perturbation 1 LogLk -151667918.643
+extended	10851.53	G4 final LogLk -151667844.313 alpha 1.35804180482
+extended	10962.68	Gamma(20) LogLk = -150936777.108 alpha = 1.712 rescaling lengths by 0.708
+extended	10962.68	Total time: 10962.55 seconds Unique: 189781/189801 Bad splits: 111/189778 Worst delta-LogLk 27.434
+one rotation	635.24	Initial topology in 635.24 seconds
+one rotation	1056.15	Total branch-length 4225.000 after 1056.15 sec
+one rotation	2872.24	Optimize all lengths: LogLk = -151413803.815 Time 2872.24
+one rotation	2900.62	G4 patterns 5010/5010
+one rotation	3133.3	G4 initial LogLk -152160767.845 alpha 1.3671099753 stride 1
+one rotation	3162.15	G4 NNI pass 1 LogLk -151947018.107
+one rotation	3212.25	G4 SPR walks 356349 visits 9597188 max depth 74 candidates 71166
+one rotation	3267.58	G4 SPR sweep 1 stride 1 LogLk -151909848.504
+one rotation	3478.3	G4 NNI pass 2 LogLk -151796441.992
+one rotation	3548.84	G4 SPR walks 344842 visits 9371909 max depth 76 candidates 71166
+one rotation	3606.0	G4 SPR sweep 2 stride 1 LogLk -151774903.513
+one rotation	3709.64	G4 NNI pass 3 LogLk -151735567.453
+one rotation	3803.23	G4 SPR walks 339345 visits 9252908 max depth 78 candidates 71166
+one rotation	3900.22	G4 SPR sweep 3 stride 1 LogLk -151721349.707
+one rotation	4031.13	G4 five-branch candidates 82588
+one rotation	4397.91	G4 five-branch NNI LogLk -151701078.424
+one rotation	4397.91	G4 incumbent LogLk -151701078.424
+one rotation	4525.15	G4 final LogLk -151699074.792 alpha 1.35646203429
+one rotation	4641.94	Gamma(20) LogLk = -150968021.335 alpha = 1.713 rescaling lengths by 0.707
+one rotation	4641.94	Total time: 4641.46 seconds Unique: 189781/189801 Bad splits: 909/189778 Worst delta-LogLk 114.692
+stage5	602.60	Initial topology in 602.60 seconds
+stage5	994.93	Total branch-length 4225.000 after 994.93 sec
+stage5	2809.85	Optimize all lengths: LogLk = -151413803.815 Time 2809.85
+stage5	2837.82	G4 patterns 5010/5010
+stage5	3066.45	G4 initial LogLk -152160767.845 alpha 1.3671099753 stride 1
+stage5	3093.87	G4 NNI pass 1 LogLk -151947018.107
+stage5	3142.12	G4 SPR walks 356349 visits 9597188 max depth 74 candidates 71166
+stage5	3194.97	G4 SPR sweep 1 stride 1 LogLk -151909848.504
+stage5	3396.38	G4 NNI pass 2 LogLk -151796441.992
+stage5	3465.25	G4 SPR walks 344842 visits 9371909 max depth 76 candidates 71166
+stage5	3519.71	G4 SPR sweep 2 stride 1 LogLk -151774903.513
+stage5	3616.2	G4 NNI pass 3 LogLk -151735567.453
+stage5	3705.89	G4 SPR walks 339345 visits 9252908 max depth 78 candidates 71166
+stage5	3800.78	G4 SPR sweep 3 stride 1 LogLk -151721349.707
+stage5	3927.31	G4 five-branch candidates 82588
+stage5	4290.15	G4 five-branch NNI LogLk -151701078.424
+stage5	4338.23	G4 SPR walks 336674 visits 9208069 max depth 88 candidates 71166
+stage5	4389.1	G4 SPR revisit 1 stride 1 LogLk -151697029.486
+stage5	4457.6	G4 SPR walks 337404 visits 9224549 max depth 79 candidates 71166
+stage5	4517.47	G4 SPR revisit 2 stride 1 LogLk -151693722.16
+stage5	4609.0	G4 SPR walks 336418 visits 9208273 max depth 79 candidates 71166
+stage5	4691.7	G4 SPR revisit 3 stride 1 LogLk -151691314.724
+stage5	4691.7	G4 incumbent LogLk -151691314.724
+stage5	4816.47	G4 final LogLk -151685390.371 alpha 1.35679005952
+stage5	4933.82	Gamma(20) LogLk = -150954416.228 alpha = 1.712 rescaling lengths by 0.708
+stage5	4933.82	Total time: 4933.79 seconds Unique: 189781/189801 Bad splits: 1016/189778 Worst delta-LogLk 108.126

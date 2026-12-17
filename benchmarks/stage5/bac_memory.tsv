@@ -1,0 +1,10 @@
+build	stage	start_s	end_s	peak_sample_s	rss_mib	cgroup_peak_mib
+e625f07	joining	0.0	592.37	591.49	39563.05	41488.42
+e625f07	ME	592.37	951.68	830.89	43345.58	50435.2
+e625f07	ML lengths and rates	951.68	1069.28	1061.28	183461.88	185712.51
+stage5	joining	0.0	602.6	601.55	39515.52	41937.14
+stage5	ME	602.6	994.93	979.4	43021.1	45370.01
+stage5	ML lengths and rates	994.93	1407.0	1022.07	115197.27	117849.23
+stage5	CAT NNI and final length fit	1407.0	2809.85	1407.1	114230.38	116895.68
+stage5	CAT release and pattern setup	2809.85	2837.82	2809.99	111761.17	114400.09
+stage5	G4 and reporting	2837.82	4937.22	3941.73	61551.04	63926.99
