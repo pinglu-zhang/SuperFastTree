@@ -158,7 +158,7 @@ __global__ void likelihood(Batch<S> b, const Score *scores, int count) {
     b.raw[size_t(rowIndex())*b.width+j]=deterministic_log(.25*sum)-logScale*common;
 }
 
-template<int S>
+template<int S, bool column>
 __global__ void differentiate(Batch<S> b, const Derivative *ops, int first, int count) {
     const int j=blockIdx.x*blockDim.x+threadIdx.x;
     if (j>=b.n || rowIndex()>=count) return;
@@ -178,7 +178,15 @@ __global__ void differentiate(Batch<S> b, const Derivative *ops, int first, int 
         for (int i=0; i<S; ++i) {
             double change=0;
             if (code>=0) {
-                if (code<S) change=b.qp[op.matrix].a[c][i][code];
+                if (code<S) {
+                    if (column) {
+                        // As in expandMatrices, but only for the observed
+                        // column. This needs P and no separate QP bank.
+                        #pragma unroll
+                        for (int k=0; k<S; ++k)
+                            change+=b.model->q[i][k]*b.matrix[op.matrix].a[c][k][code];
+                    } else change=b.qp[op.matrix].a[c][i][code];
+                }
             } else {
                 #pragma unroll
                 for (int k=0; k<S; ++k) change+=b.model->q[i][k]*a[k];
@@ -366,16 +374,24 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     // A high-water mark from a different plan must not pin its scratch.
     const size_t deltaSize=size_t(contrasts)*s.unique;
     const size_t matrices=spectra ? spectra->size() : matrix.size();
-    const size_t qpSize=plan.gradients.empty() ? 0 : (spectra ? matrices : qp.size());
     const size_t spectralBytes=spectra ? matrices*sizeof(Spectrum<S>) : 0;
     const size_t control=plan.sends.size()*sizeof(Send)+plan.scores.size()*sizeof(Score)
                          +plan.gradients.size()*sizeof(Derivative)+size_t(rows)*sizeof(double);
-    const size_t persistent=control+spectralBytes+(matrices+qpSize)*sizeof(Matrix<S>)+deltaSize*sizeof(double);
+    const size_t modelBytes=control+spectralBytes+matrices*sizeof(Matrix<S>)+deltaSize*sizeof(double);
     Walks walks(plan);
     const size_t perSite=size_t(walks.slots)*(4*S+4)+rows;
     auto bytes=[&](size_t w) {
         return (perSite*w+size_t(rows)*((w+group-1)/group))*sizeof(double);
     };
+    // A large simultaneous fit can fit P and the entire dependency graph
+    // for an eight-site slab, yet run out of space for the optional QP
+    // table. Keep the plan on device in that case. Dense callers supply
+    // their own derivative matrices and retain the original lookup path.
+    const size_t derivatives=plan.gradients.empty() ? 0 : (spectra ? matrices : qp.size());
+    const bool column=spectra && derivatives &&
+        modelBytes+derivatives*sizeof(Matrix<S>)+bytes(lanes)>std::min(s.capacity,s.arenaLimit);
+    const size_t qpSize=column ? 0 : derivatives;
+    const size_t persistent=modelBytes+qpSize*sizeof(Matrix<S>);
     if (persistent+bytes(lanes)>s.capacity || bytes(lanes)>s.arenaLimit) return false;
     const size_t available=std::min(s.arenaLimit,s.capacity-persistent);
     int width=std::min<size_t>((samples+group-1)/group,available/bytes(group))*group;
@@ -490,8 +506,12 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
             layer.raw+=size_t(first+1)*b.width;
             likelihood<<<grid(strips,count),128,0,stream>>>(layer,score+first+1,count);
         }
-        if (deriv)
-            differentiate<<<grid(strips,plan.gradients.size()),128,0,stream>>>(b,deriv,scores,int(plan.gradients.size()));
+        if (deriv) {
+            const int count=int(plan.gradients.size());
+            const auto launch=grid(strips,count);
+            if (column) differentiate<S,true><<<launch,128,0,stream>>>(b,deriv,scores,count);
+            else differentiate<S,false><<<launch,128,0,stream>>>(b,deriv,scores,count);
+        }
         const int groups=(b.n+group-1)/group;
         reduce<<<grid((groups+3)/4,rows),128,0,stream>>>(b,scores,rows,out,d);
         cudaCheck(cudaGetLastError());

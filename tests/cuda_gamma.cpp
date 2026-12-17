@@ -102,11 +102,17 @@ template<int S> void check(int width) {
                         for (int k=0; k<S; ++k) derivative[z].a[c][i][j]+=m.q[i][k]*a[k][j];
             }
         }
-        Device<S> plain(code,weights,budget), spectral(code,weights,budget);
-        std::vector<double> a(plan.rows()), b(plan.rows());
+        // A one-tile arena cannot hold QP too. Compare column-at-a-time,
+        // precomputed QP and the independent dense oracle at each width.
+        Device<S> plain(code,weights,budget), spectral(code,weights,budget), full(code,weights);
+        std::vector<double> a(plan.rows()), b(plan.rows()), c(plan.rows());
         if (!plain.evaluate(plan,model,dense,derivative,1,n,1,a.data(),0) ||
-            !spectral.evaluate(plan,model,{}, {},1,n,1,b.data(),0,&spectra)) std::abort();
-        for (size_t i=0; i<a.size(); ++i) same(a[i],b[i]);
+            !spectral.evaluate(plan,model,{}, {},1,n,1,b.data(),0,&spectra) ||
+            !full.evaluate(plan,model,{}, {},1,n,1,c.data(),0,&spectra)) std::abort();
+        for (size_t i=0; i<a.size(); ++i) {
+            same(a[i],b[i]);
+            same(a[i],c[i]);
+        }
     }
     for (int pass=0; pass<3; ++pass) {
         if (pass==1) std::swap(p[3],p[4]);
