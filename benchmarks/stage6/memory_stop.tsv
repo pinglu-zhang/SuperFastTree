@@ -1,0 +1,2 @@
+case	backend	threads	host	revision	guard_gib	rss_mib	vram_mib	seconds	status	last_event	binary
+lp510	CUDA	16	gpu1	f6d7862	179	184110.04	79300	1278.087	-15	G4 five-branch candidates 349706	6f05232f127c0141efd28a5902b6c26c7e4da6d98ed62ba799c6651534ef4c05

@@ -1,0 +1,25 @@
+approx_s	event
+2801.8	Optimize all lengths: LogLk = -151413803.815 Time 2801.89
+2808.9	G4 patterns 5010/5010
+3014.1	G4 initial LogLk -152160767.845 alpha 1.3671099753 stride 1
+3040.4	G4 NNI pass 1 LogLk -151947018.107
+3081.2	G4 SPR walks 356349 visits 9597188 max depth 74 candidates 71166
+3123.3	G4 SPR sweep 1 stride 1 LogLk -151909848.504
+3305.5	G4 NNI pass 2 LogLk -151796441.992
+3359.6	G4 SPR walks 344842 visits 9371909 max depth 76 candidates 71166
+3404.7	G4 SPR sweep 2 stride 1 LogLk -151774903.513
+3494.0	G4 NNI pass 3 LogLk -151735567.453
+3563.1	G4 SPR walks 339345 visits 9252908 max depth 78 candidates 71166
+3642.8	G4 SPR sweep 3 stride 1 LogLk -151721349.707
+3758.5	G4 five-branch candidates 82588
+4072.2	G4 five-branch NNI LogLk -151701078.424
+4113.4	G4 SPR walks 336674 visits 9208069 max depth 88 candidates 71166
+4157.5	G4 SPR revisit 1 stride 1 LogLk -151697029.486
+4212.6	G4 SPR walks 337404 visits 9224549 max depth 79 candidates 71166
+4264.1	G4 SPR revisit 2 stride 1 LogLk -151693722.16
+4333.7	G4 SPR walks 336418 visits 9208273 max depth 79 candidates 71166
+4401.6	G4 SPR revisit 3 stride 1 LogLk -151691314.724
+4401.6	G4 incumbent LogLk -151691314.724
+4511.6	G4 final LogLk -151685390.371 alpha 1.35679005952
+4624.3	Gamma(20) LogLk = -150954416.228 alpha = 1.712 rescaling lengths by 0.708
+4624.3	Total time: 4624.21 seconds Unique: 189781/189801 Bad splits: 1016/189778 Worst delta-LogLk 108.126

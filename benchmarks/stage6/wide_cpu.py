@@ -9,7 +9,7 @@ import panel
 if __name__ == '__main__':
     x = Path(os.environ['x'])
     case = 'BoroA6'
-    for backend, binaries in [('AVX512', ('s9', 'v6')), ('AVX2', ('v6', 's9'))]:
+    for backend, binaries in [('AVX512', ('s9', 'v7')), ('AVX2', ('v7', 's9'))]:
         for build in binaries:
             out = x/(build+'-wide')
             panel.run(str(x/build), out, case, backend, 16)

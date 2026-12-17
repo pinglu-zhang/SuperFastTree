@@ -73,7 +73,10 @@ def probes():
 
 
 if __name__ == '__main__':
-    for name, source in (('tests', checks), ('kernels', probes)):
+    sections = [('tests', checks)]
+    if PROFILE.exists():
+        sections.append(('kernels', probes))
+    for name, source in sections:
         rows = list(source())
         with (WORK/(name+'.tsv')).open('w') as out:
             csv.writer(out, delimiter='\t', lineterminator='\n').writerows(rows)
