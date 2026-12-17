@@ -12,7 +12,7 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-REVISIONS = {'base': '52c5e46', 's9': '52c5e46', 'v4': '4282ef4', 'v5': 'e145b2f', 'v6': 'f6d7862'}
+REVISIONS = {'base': '52c5e46', 's9': '52c5e46', 'v4': '4282ef4', 'v5': 'e145b2f', 'v6': 'f6d7862', 'v7': '111f4d5'}
 
 
 def record(folder, suite, host, case, backend, threads):
@@ -40,8 +40,10 @@ def record(folder, suite, host, case, backend, threads):
                selected=selected, alpha=alpha, sweeps=len(visits), max_visits=max(visits, default=0),
                native_g4=info['g4'], gamma20=info['gamma20'], sha256=info['sha256'],
                binary=info['binary'], input_sha256=sha(cmd[-1]))
+    trace = ''.join(line for line in log.splitlines(keepends=True) if line.startswith('G4 '))
+    row['g4_trace_sha256'] = hashlib.sha256(trace.encode()).hexdigest()
     row['phases'] = {k: float(v) for k,v in re.findall(r'SFT timing (\w+) ([\d.]+)',log)}
-    if suite != 'grid':
+    if suite not in ('grid', 'recheck'):
         row['metrics'] = json.loads((folder/'score.json').read_text())
     print(json.dumps(row, separators=(',', ':')))
 
@@ -52,8 +54,14 @@ if __name__ == '__main__':
     for arg in builds:
         trial = arg.startswith('trial/')
         build, _, selector = arg.removeprefix('trial/').partition('/')
+        if build == 'pairs':
+            folder = root/'v7-pairs'
+            for path in sorted(folder.glob('*/*/*/run.json')):
+                case, backend, threads, _ = path.relative_to(folder).parts
+                record(path.parent, 'pairs', host, case, backend, int(threads))
+            continue
         if build == 'wide':
-            for name in ('s9', 'v6'):
+            for name in ('s9', 'v7'):
                 for backend in ('AVX512', 'AVX2'):
                     record(root/(name+'-wide')/'BoroA6'/backend/'16',
                            'wide5' if name=='s9' else 'wide6', host, 'BoroA6', backend, 16)
@@ -66,6 +74,8 @@ if __name__ == '__main__':
                    host, build.split('_')[0], 'CUDA', 16)
             continue
         for suffix, suite in (('-runs', 'main'), ('-grid-runs', 'grid')):
+            if suite == 'grid' and build == 'v7':
+                suite = 'recheck'
             folder = root/(build+suffix)
             for path in sorted(folder.glob('*/*/*/run.json')):
                 case, backend, threads, _ = path.relative_to(folder).parts

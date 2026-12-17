@@ -1,5 +1,6 @@
 """Check complete saved worker exports against the Stage 5 panel and regenerate tables."""
 import csv
+import hashlib
 from itertools import product
 from io import StringIO
 import json
@@ -83,24 +84,27 @@ def compare(rows):
     assert [t for t in truth if t['case'] not in ('lp161', 'lp510')] == [
         t for t in table('inputs') if t['role'] != 'alignment']
     samples.update({r['case']: r['sha256'] for r in truth if r['role'] == 'alignment'})
+    binaries = {}
     for r in rows:
         k = key(r)
-        assert r['suite'] in ('grid', 'main', 'control', 'luca', 'trial', 'wide5', 'wide6')
+        executable = r['host'], r['revision']
+        assert binaries.setdefault(executable, r['binary']) == r['binary'], executable
+        assert r['suite'] in ('grid', 'main', 'control', 'luca', 'trial', 'wide5', 'wide6', 'recheck', 'pairs')
         assert r['selected'] == ('CUDA' if r['backend'] == 'AUTO' else r['backend']), k
         assert r['seconds'] > 0 and 0 < r['rss_mib'] < 179*1024
         assert 0 <= r['vram_mib'] <= 97887 and 0 < r['patterns'] <= r['sites']
-        assert all(re.fullmatch('[0-9a-f]{64}', r[q]) for q in ('sha256', 'binary', 'input_sha256'))
+        assert all(re.fullmatch('[0-9a-f]{64}', r[q]) for q in ('sha256', 'binary', 'input_sha256', 'g4_trace_sha256'))
         assert r['input_sha256'] == samples[r['case']], k
         if r['suite'] == 'luca' or r['case'] in ('lp161', 'lp510'):
             continue
         if r['suite'] in ('wide5', 'wide6'):
             previous = prev[r['case'], 'CUDA', r['threads']]
         else:
-            previous = (old_grid if r['suite'] == 'grid' else prev)[k]
+            previous = (old_grid if r['suite'] in ('grid', 'recheck') else prev)[k]
         assert r['sha256'] == previous['sha256'], (k, r['sha256'])
         for name in ('native_g4', 'gamma20', 'patterns', 'sites', 'alpha', 'sweeps', 'max_visits'):
             assert float(previous[name]) == r[name], (k, name, previous[name], r[name])
-        if r['suite'] != 'grid':
+        if r['suite'] not in ('grid', 'recheck'):
             verify_metrics(dict(r, backend='CUDA') if r['suite'].startswith('wide') else r, refs)
             assert set(PHASES) == set(r['phases']), k
     return prev
@@ -114,29 +118,50 @@ def complete(rows):
     assert set(k[0] for k in main if k[1] == 'AVX512') == set(PAIRS)
     for name in PAIRS:
         a, b = [main[name, ext, 16] for ext in ('AVX512', 'CUDA')]
-        assert a['metrics'] == b['metrics'] and a['sha256'] == b['sha256'], name
+        for field in ('metrics', 'sha256', 'g4_trace_sha256'):
+            assert a[field] == b[field], (name, field)
     for name, _, _ in GRID:
-        assert len({r['sha256'] for k, r in grid.items() if k[0] == name}) == 1
+        for field in ('sha256', 'g4_trace_sha256'):
+            assert len({r[field] for k, r in grid.items() if k[0] == name}) == 1
     for (case, backend, threads), r in (*main.items(), *grid.items(), *luca.items()):
-        assert r['revision'] == 'f6d7862'
+        assert r['revision'] == ('111f4d5' if case == 'lp510' else 'f6d7862')
+    recheck = group(rows, 'recheck')
+    assert set(recheck) == GRID, set(recheck) ^ GRID
+    for k, r in recheck.items():
+        assert r['revision'] == '111f4d5' and r['sha256'] == grid[k]['sha256']
+        assert r['g4_trace_sha256'] == grid[k]['g4_trace_sha256']
+    print('All 80 grid cells also reproduced after the QP memory change.')
+    pairs = group(rows, 'pairs')
+    assert set(pairs) == set(product(PAIRS, ('AVX512', 'CUDA'), (16,)))
+    for k, r in pairs.items():
+        assert r['revision'] == '111f4d5'
+        for field in ('sha256', 'g4_trace_sha256', 'metrics', 'input_sha256'):
+            assert r[field] == main[k][field], (k, field)
+    print(f'All {len(PAIRS)} CPU and CUDA pairs reproduced on the final build.')
     wide5, wide6 = group(rows, 'wide5'), group(rows, 'wide6')
     assert set(wide5) == set(wide6) == {('BoroA6', 'AVX2', 16), ('BoroA6', 'AVX512', 16)}
     for k, old in wide5.items():
         assert old['binary'] in {r['binary'] for r in prev.values()}
-        assert old['revision'] == '52c5e46' and wide6[k]['revision'] == 'f6d7862'
+        assert old['revision'] == '52c5e46' and wide6[k]['revision'] == '111f4d5'
         assert old['host'] == wide6[k]['host']
+        assert old['g4_trace_sha256'] == wide6[k]['g4_trace_sha256']
+    expected_trials = {('4282ef4', name) for name in ('bac120', 'ChenA4', 'ShenA9', 'rvmt5T', 'lp161')}
+    expected_trials.add(('e145b2f', 'rvmt5T'))
+    trials = [(r['revision'], r['case']) for r in rows if r['suite'] == 'trial']
+    assert set(trials) == expected_trials and len(trials) == len(expected_trials)
     for ref in rows:
         if ref['suite'] != 'trial':
             continue
         current = (luca if key(ref) in luca else main)[key(ref)]
-        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'alpha', 'sweeps', 'max_visits', 'metrics'):
+        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'alpha', 'sweeps', 'max_visits', 'metrics', 'g4_trace_sha256'):
             assert current[field] == ref[field], (key(ref), field)
     for k, ref in controls.items():
         current = (luca if k in luca else main)[k]
-        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'alpha', 'sweeps', 'max_visits', 'metrics'):
+        for field in ('sha256', 'input_sha256', 'native_g4', 'gamma20', 'alpha', 'sweeps', 'max_visits', 'metrics', 'g4_trace_sha256'):
             assert current[field] == ref[field], (k, field)
         assert ref['revision'] == '52c5e46' and ref['binary'] in {r['binary'] for r in prev.values()}
-    assert set(luca) == {('lp161', 'CUDA', 16), ('lp510', 'CUDA', 16)} and set(luca) <= set(controls)
+    assert set(luca) == {('lp161', 'CUDA', 16), ('lp510', 'CUDA', 16)}
+    assert set(controls) == set(luca) | {('rvmt5T', 'AVX512', 16)}
     for (case, ext, threads), r in luca.items():
         assert ext == 'CUDA' and threads == 16
         assert r['taxa'] == {'lp161': 161093, 'lp510': 510871}[case]
@@ -167,7 +192,9 @@ def tables(rows):
         out[name+'.tsv'] = stream.getvalue()
 
     runs = {**main, **luca}
-    for name, data, base in (('runs', runs, {**controls, **prev}), ('grid', grid, grid5)):
+    for name, data, base in (('runs', runs, {**controls, **prev}),
+                             ('pairs_after_qp', group(rows, 'pairs'), prev), ('grid', grid, grid5),
+                             ('grid_after_qp', group(rows, 'recheck'), grid5)):
         results = []
         for k, r in sorted(data.items()):
             ref = base.get(k)
@@ -193,13 +220,13 @@ def tables(rows):
     return out
 
 
-
-def check_validation():
+def check_validation(rows):
     def read(stem):
         with (ROOT/(stem+'.tsv')).open() as f:
-            return list(csv.DictReader(f, delimiter='	'))
+            return list(csv.DictReader(f, delimiter='\t'))
 
     tests = read('tests')
+    assert read('tests_after_qp') == tests
     passed = {(r['suite'], r['target']): r for r in tests}
     assert len(passed) == len(tests) == 34
     common = {'profile_reductions', 'deterministic_math', 'gamma_tree'}
@@ -230,18 +257,31 @@ def check_validation():
                 if r['build'] == 'stage5' and r['event'].startswith('G4 ')]
     actual = [r['event'] for r in events if r['event'].startswith('G4 ')]
     assert actual == original
-    samples = read('activity')
-    assert {r['phase'] for r in samples} == {'NJ', 'ME', 'CAT', 'G4', 'scaling'}
-    assert all(0 <= int(r['gpu_pct']) <= 100 for r in samples)
-    print('34 test records verified. bac120 G4 event sequence matches Stage 5.')
+    assert [r['event'] for r in read('trial_landmarks') if r['event'].startswith('G4 ')] == original
+    for case, suite, markers, usage in (('bac120', 'main', 'landmarks', 'activity'),
+                                        ('lp510', 'luca', 'events510', 'activity510')):
+        record = group(rows, suite)[case, 'CUDA', 16]
+        trace = [r['event'] for r in read(markers) if r['event'].startswith('G4 ')]
+        digest = hashlib.sha256(''.join(line+'\n' for line in trace).encode()).hexdigest()
+        assert digest == record['g4_trace_sha256']
+        samples = read(usage)
+        assert {r['phase'] for r in samples} == {'NJ', 'ME', 'CAT', 'G4', 'scaling'}
+        assert all(0 <= int(r['gpu_pct']) <= 100 for r in samples)
+        seconds = [float(r['seconds']) for r in samples]
+        assert seconds == sorted(set(seconds)) and seconds[-1] <= record['seconds']
+    stopped, = read('memory_stop')
+    assert stopped['case'] == 'lp510' and int(stopped['status']) < 0
+    assert float(stopped['rss_mib']) >= 1024*int(stopped['guard_gib'])
+    assert stopped['last_event'] in {r['event'] for r in read('events510')}
+    print('34 test records per build and both large CUDA event traces verified.')
 
 
 if __name__ == '__main__':
     cli()
-    check_validation()
     source = [Path(p) for p in sys.argv[1:]] or [ROOT/'records.jsonl']
     rows = sorted((json.loads(line) for path in source for line in path.read_text().splitlines()),
                   key=lambda r: (r['suite'], *key(r)))
+    check_validation(rows)
     for name, value in tables(rows).items():
         path = ROOT/name
         if len(sys.argv) == 1:
