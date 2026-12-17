@@ -22,6 +22,9 @@ class CudaQuartets {
     struct Storage;
     std::unique_ptr<Storage> buffers;
 public:
+    // Each rate category stages two 20-state transition vectors (40 doubles) in
+    // shared memory within the 48 KiB (6144-double) static CUDA block budget.
+    static constexpr size_t maxRateCategories = 6144 / 40;
     CudaQuartets(CudaTree tree, int rates, const double *rate, const int64_t *ratecat,
                  int accuracy, int capacity, int upCapacity, size_t upBytes = size_t(-1));
     ~CudaQuartets();
