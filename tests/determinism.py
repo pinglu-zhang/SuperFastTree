@@ -41,6 +41,8 @@ def check(binary, work, threads, name, msa, flags):
                 raise AssertionError(f"missing Gamma likelihood for {cmd}")
             counts = re.findall(rb"(?:Bad splits: |Violating constraints: )[^\r\n]+", result.stderr)
             g4 = re.findall(rb"G4 final LogLk ([^\r\n]+)", result.stderr)
+            if "-gamma" in flags and not g4:
+                raise AssertionError(f"missing Gamma4 search for {cmd}")
             observed = (result.stdout, gamma, counts, g4)
             if reference is None:
                 reference = observed
@@ -64,8 +66,25 @@ def main():
         constraints.write_text("".join(f">s{i}\n{i % 2}0-{int(i % 3 == 0)}\n"
                                        for i in range(20)))
         check(binary, work, threads, "protein", aa, ["-lg", "-gamma", "-double-precision"])
-        # Enough complete pattern groups for a host/device split and an
-        # incomplete tail. The short tree also exercises local branch fits.
+        # A divergent, short alignment must reach the same Gamma4 code
+        # irrespective of NJ speed and profile storage.
+        for mode in (["-fastest"], ["-disk-computing-path", str(work)]):
+            result = subprocess.run([binary, "-threads", "1", "-ext", "NONE", "-lg",
+                                     "-gamma", "-double-precision", "-mlnni", "2",
+                                     "-nosupport", *mode, str(aa)], cwd=work,
+                                    capture_output=True, check=True)
+            if b"G4 final LogLk " not in result.stderr:
+                raise AssertionError(f"missing Gamma4 search for {mode}")
+        # GTR estimation also optimizes lengths. A CAT handoff must keep
+        # its fitted model, while a fixed topology needs its own fit.
+        for mode in (["-mlnni", "2"], ["-nome", "-mllen"]):
+            result = subprocess.run([binary, "-threads", "1", "-ext", "NONE",
+                                     "-nt", "-gtr", "-gamma", "-double-precision",
+                                     "-nosupport", *mode, str(nt)], cwd=work,
+                                    capture_output=True, check=True)
+            if result.stderr.count(b"GTR rates(") != 1 or b"G4 final LogLk " not in result.stderr:
+                raise AssertionError(f"expected one GTR fit before G4 for {mode}")
+        # Several complete pattern groups, a tail and local branch fits.
         wide = work / "wide.fa"
         alignment(wide, "ACDEFGHIKLMNPQRSTVWY---", 12, 1739)
         check(binary, work, threads, "gamma-tiles", wide,

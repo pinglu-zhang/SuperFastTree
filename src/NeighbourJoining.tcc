@@ -329,14 +329,15 @@ AbsNeighbourJoining(double)::totalLen() {
 }
 
 AbsNeighbourJoining(bool)::useGammaSearch() const {
-    return options.gammaLogLk && options.nRateCats > 1 && !options.fastest &&
-           !options.diskComputing && !nCons && nSeqs > 3 &&
-           GammaTree::fits(nSeqs, nPos, options.nCodes);
+    // The quartet search needs an internal edge and an unconstrained model.
+    return options.gammaLogLk && options.nRateCats > 1 && !nCons && nSeqs > 3;
 }
 
 AbsNeighbourJoining(void)::refineGamma(int rounds, SplitCount &splits) {
     PhaseTimer timer(timing.ml_nni);
-    if (options.nCodes == 4 && options.bUseGtr && !options.bUseGtrRates) {
+    // CAT has already estimated the exchangeabilities on ML searches.
+    // Only fixed-topology requests arrive directly from the ME tree.
+    if (!rounds && options.nCodes == 4 && options.bUseGtr && !options.bUseGtrRates) {
         for (int i = 0; i < maxnode; ++i)
             branchlength[i] = std::max<double>(branchlength[i], options.MLMinBranchLength);
         setMLGtr(options.bUseGtrFreq ? options.gtrfreq : nullptr);
@@ -360,6 +361,15 @@ AbsNeighbourJoining(void)::refineGamma(int rounds, SplitCount &splits) {
     for (int i = 0; i < nSeqs; ++i) tree.leaves.push_back(profiles[i].codes);
     for (int i = 0; i < maxnode; ++i)
         if (i != root) tree.edges.push_back({i, int(parent[i]), branchlength[i], -1});
+    // Gamma pruning only reads the leaf codes. The reporting sweep
+    // constructs fresh likelihoods, so no ME vectors survive the handoff.
+    for (int64_t i = nSeqs; i < maxnode; ++i) profiles[i].reset();
+    outprofile.reset();
+#if USE_CUDA
+    waveSearch.reset();
+    likelihood.reset();
+    deviceML = false;
+#endif
     std::ostringstream quiet;
     std::ostream &report = options.verbose || !options.logFileName.empty() ? log : quiet;
     tree.refine(rounds, options.spr ? options.gammaSPRLength : 0, options.nBootstrap, report);

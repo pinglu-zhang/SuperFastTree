@@ -1,4 +1,5 @@
 #include "../src/GammaTree.h"
+#include "../src/Knuth.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -81,9 +82,19 @@ void checkLargeTree(GammaTree tree) {
 }
 
 int main() {
-    require(GammaTree::fits(25000,5000,20), "directional tiles");
-    require(!GammaTree::fits(80000,500,20), "bound per-tile memory");
-    require(!GammaTree::fits(20000,20000,4), "bound support storage");
+    // Contrast bands must consume a single bootstrap stream even when
+    // a band begins inside a Knuth buffer and spans multiple refills.
+    knuth_seed(2026);
+    for (int i=0; i<71; ++i) knuth_rand();
+    KnuthCheckpoint origin;
+    std::array<double,2129> draws;
+    for (double &v : draws) v=knuth_rand();
+    const double nextDraw=knuth_rand();
+    origin.restore();
+    for (double v : draws) require(v==knuth_rand(),"split-band draws");
+    require(nextDraw==knuth_rand(),"bootstrap continuation");
+    knuth_seed(314159);
+
     // For shape one the distribution is exponential, so the interval
     // boundaries and conditional means have a closed form.
     double rates[4];

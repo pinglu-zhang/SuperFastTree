@@ -27,6 +27,7 @@ struct Plan {
     }
 };
 
+constexpr int lanes = 8;
 constexpr int group = 64; // independently reduced patterns
 // Keep each category's largest partial in [2^-128,1]. Even a four-way
 // junction then has headroom for products of discordant conditionals.
@@ -60,13 +61,18 @@ template<int S> class Device {
     struct State;
     std::unique_ptr<State> state;
 public:
-    Device(const std::vector<std::vector<unsigned char>> &code, const std::vector<int> &weights);
+    Device(const std::vector<std::vector<unsigned char>> &code, const std::vector<int> &weights,
+           size_t arenaLimit = size_t(-1));
     ~Device();
-    void evaluate(const Plan &, const Model<S> &, const std::vector<Matrix<S>> &,
+    // Return false when even the model and one eight-wide tile require
+    // more than the device budget. The caller can stream the same plan.
+    bool evaluate(const Plan &, const Model<S> &, const std::vector<Matrix<S>> &,
                   const std::vector<Matrix<S>> &, int stride, int samples, size_t version,
-                  double *partial, double *delta);
-    void bootstrap(int splits, const double *delta, const uint32_t *weights, int replicates,
-                   double *sums);
+                  double *totals, int contrasts);
+    // The current contrast rows remain on the device until resampling ends.
+    int splitCapacity() const;
+    const double *contrasts() const;
+    void bootstrap(int splits, const uint32_t *weights, int replicates, double *sums);
 };
 }
 }

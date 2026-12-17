@@ -162,20 +162,23 @@ __global__ void reduce(Batch<S> b, int scores, int rows, double *partial, double
     int row=rowIndex(), lane=threadIdx.x%32;
     int start=(blockIdx.x*(blockDim.x/32)+threadIdx.x/32)*group;
     if (start>=b.n || row>=rows) return;
-    double sum=0;
-    for (int h=start; h<start+group; h+=32) {
+    // A short slab resumes the unfinished 64-pattern sum. Every
+    // eight-wide tile is appended in order, including across launches.
+    double sum=b.offset%group ? partial[row] : 0.;
+    const int end=min(start+group,b.n);
+    for (int h=start; h<end; h+=32) {
         int j=h+lane;
         double value=0;
         if (j<b.n) {
             value=b.raw[size_t(row)*b.width+j];
             if (row>0 && row<scores) {
                 value-=b.raw[j];
-                if (delta) delta[size_t(row-1)*b.width+j]=value;
+                if (delta) delta[size_t(row-1)*b.unique+b.offset+j]=value;
             }
             value*=b.weights[b.pattern(j)];
         }
         #pragma unroll
-        for (int t=0; t<32; t+=8) {
+        for (int t=0; t<32 && h+t<end; t+=lanes) {
             double tile=0;
             #pragma unroll
             for (int i=0; i<8; ++i) tile+=__shfl_sync(0xffffffff,value,t+i);
@@ -183,6 +186,16 @@ __global__ void reduce(Batch<S> b, int scores, int rows, double *partial, double
         }
     }
     if (!lane) partial[size_t(start/group)*rows+row]=sum;
+}
+
+// Match the host's left fold over complete groups. Only one value per
+// score or derivative crosses PCIe, independent of alignment length.
+__global__ void accumulate(const double *partial, int rows, int groups, double *totals) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=rows) return;
+    double sum=totals[i];
+    for (int g=0; g<groups; ++g) sum+=partial[size_t(g)*rows+i];
+    totals[i]=sum;
 }
 
 __global__ void resample(const double *delta, const uint32_t *counts, int n, int reps,
@@ -197,6 +210,7 @@ __global__ void resample(const double *delta, const uint32_t *counts, int n, int
 
 template<class T> struct Workspace {
     std::unique_ptr<DeviceBuffer<T>> memory;
+    size_t required(size_t bytes) const { return std::max(bytes,memory ? memory->size()*sizeof(T) : 0); }
     T *reserve(size_t size) {
         if (!size) return nullptr;
         if (!memory || memory->size()<size) {
@@ -219,23 +233,24 @@ template<int S> struct Device<S>::State {
     Workspace<Send> sends;
     Workspace<Score> scores;
     Workspace<Derivative> derivatives;
-    Workspace<double> clv, raw, partial, delta, sums;
+    Workspace<double> clv, raw, partial, delta, sums, totals;
     Workspace<uint32_t> counts;
     DeviceBuffer<Model<S>> model{1};
     DeviceBuffer<unsigned char> code;
     DeviceBuffer<int> weights;
     int unique, cachedStride=0, cachedWidth=0, cachedFixed=0, cachedSamples=0;
-    size_t version=0, matrixVersion=0, capacity;
-    State(size_t tips, int n) : code(tips*n), weights(n), unique(n) {
+    size_t version=0, matrixVersion=0, capacity, arenaLimit;
+    State(size_t tips, int n, size_t limit) : code(tips*n), weights(n), unique(n), arenaLimit(limit) {
         size_t free,total;
         cudaCheck(cudaMemGetInfo(&free,&total));
-        capacity=std::min(size_t(20)<<30,free/3);
+        capacity=free/6*5;
     }
 };
 
 template<int S>
-Device<S>::Device(const std::vector<std::vector<unsigned char>> &code, const std::vector<int> &weights)
-        : state(new State(code.size(),int(weights.size()))) {
+Device<S>::Device(const std::vector<std::vector<unsigned char>> &code, const std::vector<int> &weights,
+                  size_t limit)
+        : state(new State(code.size(),int(weights.size()),limit)) {
     State &s=*state;
     s.stream.upload(s.weights.data(),weights.data(),weights.size());
     for (size_t i=0; i<code.size(); ++i)
@@ -246,15 +261,34 @@ Device<S>::Device(const std::vector<std::vector<unsigned char>> &code, const std
 template<int S> Device<S>::~Device()=default;
 
 template<int S>
-void Device<S>::evaluate(const Plan &plan, const Model<S> &model,
+bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
                          const std::vector<Matrix<S>> &matrix, const std::vector<Matrix<S>> &qp,
-                         int stride, int samples, size_t version, double *partial, double *delta) {
+                         int stride, int samples, size_t version, double *totals, int contrasts) {
     State &s=*state;
     auto &stream=s.stream;
     const int rows=plan.rows(), scores=int(plan.scores.size());
-    const size_t perSite=size_t(plan.slots)*(4*S+4)+rows+(delta ? scores : 0);
-    int blocks=std::max<size_t>(1,s.capacity/(perSite*sizeof(double)*group));
-    int width=std::min(blocks,(samples+group-1)/group)*group;
+    // Reserve model and contrast storage before sizing the arena.
+    // A high-water mark from a different plan must not pin its scratch.
+    const size_t deltaSize=size_t(contrasts)*s.unique;
+    const size_t qpSize=plan.gradients.empty() ? 0 : qp.size();
+    const size_t control=plan.sends.size()*sizeof(Send)+plan.scores.size()*sizeof(Score)
+                         +plan.gradients.size()*sizeof(Derivative)+size_t(rows)*sizeof(double);
+    const size_t persistent=control+(matrix.size()+qpSize)*sizeof(Matrix<S>)+deltaSize*sizeof(double);
+    const size_t perSite=size_t(plan.slots)*(4*S+4)+rows;
+    auto bytes=[&](size_t w) {
+        return (perSite*w+size_t(rows)*((w+group-1)/group))*sizeof(double);
+    };
+    if (persistent+bytes(lanes)>s.capacity || bytes(lanes)>s.arenaLimit) return false;
+    const size_t available=std::min(s.arenaLimit,s.capacity-persistent);
+    int width=std::min<size_t>((samples+group-1)/group,available/bytes(group))*group;
+    // A complete pass can end on a partial group. Pad only that last
+    // group to the lane width if it lets the whole prefix stay resident.
+    const int padded=(samples+lanes-1)/lanes*lanes;
+    if (width<samples && bytes(padded)<=available) width=padded;
+    if (!width) {
+        width=group/2;
+        while (width>lanes && bytes(width)>available) width/=2;
+    }
     // A local fit can keep its compact boundary across several slabs.
     // All other slots are scratch. Pick the widest complete group that
     // fits both the padded boundary and one slab of scratch.
@@ -265,7 +299,7 @@ void Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     if ((local || walks) && width<samples) {
         for (int w=width; w>=group; w-=group) {
             const size_t extra=size_t(plan.base)*(4*S+4)*w*((samples-1)/w);
-            if ((perSite*w+extra)*sizeof(double)>s.capacity) continue;
+            if (bytes(w)+extra*sizeof(double)>available) continue;
             fixed=plan.base;
             width=w;
             retained=extra;
@@ -273,6 +307,17 @@ void Device<S>::evaluate(const Plan &plan, const Model<S> &model,
         }
     }
     size_t entries=size_t(plan.slots)*(4*S+4)*width+retained;
+    const size_t rawSize=size_t(rows)*width;
+    const size_t partialSize=size_t((width+group-1)/group)*rows;
+    if (control+s.matrix.required(matrix.size()*sizeof(Matrix<S>))+s.qp.required(qpSize*sizeof(Matrix<S>))
+        +s.clv.required(entries*sizeof(double))+s.raw.required(rawSize*sizeof(double))
+        +s.partial.required(partialSize*sizeof(double))+s.delta.required(deltaSize*sizeof(double))>s.capacity) {
+        if (s.qp.required(0)>qpSize*sizeof(Matrix<S>)) s.qp.memory.reset();
+        if (s.matrix.required(0)>matrix.size()*sizeof(Matrix<S>)) s.matrix.memory.reset();
+        if (s.clv.required(0)>entries*sizeof(double)) s.clv.memory.reset();
+        if (s.raw.required(0)>rawSize*sizeof(double)) s.raw.memory.reset();
+        if (s.partial.required(0)>partialSize*sizeof(double)) s.partial.memory.reset();
+    }
     const bool reuse=plan.prefix && s.version==version && stride==s.cachedStride &&
                      width==s.cachedWidth && fixed==s.cachedFixed && samples==s.cachedSamples &&
                      s.clv.memory && entries<=s.clv.memory->size();
@@ -312,9 +357,11 @@ void Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     double *arena=s.clv.reserve(entries);
     const size_t step=size_t(fixed)*(4*S+4)*width;
     Batch<S> b{0,width,0,stride,s.unique,s.code.data(),s.weights.data(),s.model.data(),
-               mat,q,arena+step+retained,s.raw.reserve(size_t(rows)*width),arena,fixed};
-    double *out=s.partial.reserve(size_t(width/group)*rows);
-    double *d=delta ? s.delta.reserve(size_t(scores-1)*width) : nullptr;
+               mat,q,arena+step+retained,s.raw.reserve(rawSize),arena,fixed};
+    double *out=s.partial.reserve(partialSize);
+    double *d=s.delta.reserve(deltaSize);
+    double *sum=s.totals.reserve(rows);
+    cudaCheck(cudaMemsetAsync(sum,0,rows*sizeof(double),stream));
     for (b.offset=0; b.offset<samples; b.offset+=width) {
         b.n=std::min(width,samples-b.offset);
         b.boundary=arena+step*(b.offset/width);
@@ -330,23 +377,38 @@ void Device<S>::evaluate(const Plan &plan, const Model<S> &model,
         const int groups=(b.n+group-1)/group;
         reduce<<<grid((groups+3)/4,rows),128,0,stream>>>(b,scores,rows,out,d);
         cudaCheck(cudaGetLastError());
-        stream.download(partial+size_t(b.offset/group)*rows,out,size_t(groups)*rows);
-        if (delta)
-            cudaCheck(cudaMemcpy2DAsync(delta+b.offset,sizeof(double)*s.unique,d,sizeof(double)*width,
-                      sizeof(double)*b.n,scores-1,cudaMemcpyDeviceToHost,stream));
+        const int end=b.offset+b.n;
+        if (end%group==0 || end==samples)
+            accumulate<<<(rows+127)/128,128,0,stream>>>(out,rows,groups,sum);
     }
+    stream.download(totals,sum,rows);
     stream.wait();
+    return true;
 }
 
 template<int S>
-void Device<S>::bootstrap(int splits, const double *delta, const uint32_t *weights,
-                          int reps, double *sums) {
+int Device<S>::splitCapacity() const {
+    // One directional prefix, the incumbent and a pair of alternative
+    // sends and scores per split. Allow room for the narrowest slab.
+    const size_t tips=state->code.size()/state->unique;
+    const size_t send=sizeof(Send)+lanes*(4*S+4)*sizeof(double);
+    const size_t score=sizeof(Score)+(lanes+2)*sizeof(double);
+    const size_t prefix=(2*tips-3)*sizeof(Matrix<S>)+3*(tips-2)*send+score;
+    const size_t pair=2*(send+score+state->unique*sizeof(double));
+    if (prefix>=state->capacity) return 0;
+    return int(std::min(tips-3,std::min(state->capacity/4,state->capacity-prefix)/pair));
+}
+
+template<int S>
+const double *Device<S>::contrasts() const { return state->delta.memory->data(); }
+
+template<int S>
+void Device<S>::bootstrap(int splits, const uint32_t *weights, int reps, double *sums) {
     State &s=*state;
     const int rows=2*splits;
-    auto d=s.delta.reserve(size_t(rows)*s.unique);
+    auto d=contrasts();
     auto counts=s.counts.reserve(size_t(s.unique)*reps);
     auto out=s.sums.reserve(size_t(rows)*reps);
-    if (delta) s.stream.upload(d,delta,size_t(rows)*s.unique);
     s.stream.upload(counts,weights,size_t(s.unique)*reps);
     resample<<<grid((reps+127)/128,rows),128,0,s.stream>>>(d,counts,s.unique,reps,out,rows);
     cudaCheck(cudaGetLastError());

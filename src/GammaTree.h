@@ -17,10 +17,6 @@ struct GammaTree {
     std::vector<const char *> leaves;
     std::vector<Edge> edges;
 
-    // For a complete set of directed cuts, the cubic joining budget
-    // also bounds two-sided walks and their shortlists.
-    static int fullWalkLimit(int states);
-    static bool fits(int tips, int sites, int states);
     void refine(int rounds, int radius, int replicates, std::ostream &log);
 };
 

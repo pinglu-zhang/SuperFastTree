@@ -1,5 +1,4 @@
 #include <limits>
-#include <future>
 #include <omp.h>
 #if defined(__AVX512F__) || defined(__AVX2__)
 #include <immintrin.h>
@@ -36,21 +35,12 @@ double lowerGamma(double a, double x) {
     }
     return sum * std::exp(a * std::log(x) - x - std::lgamma(a + 1));
 }
-}
 
-int GammaTree::fullWalkLimit(int states) {
-    return int(std::cbrt(4e9/(states*states)));
+// The cubic joining budget also bounds exhaustive two-sided SPR walks.
+// This only schedules the walk. Every tree is fitted and scored with G4.
+bool exhaustiveWalks(int tips, int states) {
+    return tips<=int(std::cbrt(4e9/(states*states)));
 }
-
-// Budget a single 64-pattern directional tile and the two full
-// per-pattern NNI contrasts retained for resampling. Use the column
-// count as an upper bound before pattern compression. The limits are
-// independent of the selected device, free memory and worker count.
-bool GammaTree::fits(int tips, int sites, int states) {
-    const double messages = 3.0*(tips-2)*(4*states+4)*g4::group;
-    const double contrasts = 2.0*(tips-3)*sites;
-    return messages*sizeof(double) <= (size_t(4)<<30) &&
-           contrasts*sizeof(double) <= (size_t(2)<<30);
 }
 
 void gammaMeans(double a, double rates[4]) {
@@ -72,9 +62,9 @@ void gammaMeans(double a, double rates[4]) {
 
 namespace {
 using Vec = std::vector<double>;
-constexpr int lanes = 8;
 using namespace g4;
 constexpr double minLength = Constants::MLMinBranchLengthDouble;
+constexpr int cutPartitions = 3;
 
 struct Patterns {
     std::vector<int> id, weight;
@@ -117,7 +107,7 @@ struct Tree {
         std::vector<int> degree(in.edges.size()+1);
         for (const auto &e : in.edges) {
             link(3*e.node + degree[e.node]++, 3*e.parent + degree[e.parent]++,
-                 std::min(5.0, std::max(1.0 / in.sites, e.length)));
+                 std::min(5.0, std::max(minLength, e.length)));
         }
         orient();
     }
@@ -141,7 +131,8 @@ double dot(const Vec &a, const Vec &b) {
 // Minimize minus mean log likelihood. Square-root lengths give a finite
 // boundary and stabilize the information matrix near short branches.
 template<class Objective>
-double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objective eval) {
+double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objective eval,
+                const Vec &diagonal={}) {
     struct Pair { Vec s, y; double rho, alpha; };
     std::vector<Pair> history;
     Vec g(x.size()), trial(x), grad(g);
@@ -155,9 +146,13 @@ double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objec
         double scale = 0.25;
         if (!history.empty()) {
             const Pair &b = history.back();
-            scale = dot(b.s, b.y) / dot(b.y, b.y);
+            double norm=0.;
+            for (size_t k=0; k<x.size(); ++k)
+                norm+=b.y[k]*b.y[k]*(diagonal.empty() ? 1. : diagonal[k]);
+            scale=dot(b.s,b.y)/norm;
         }
-        for (auto &v : p) v *= scale;
+        for (size_t k=0; k<x.size(); ++k)
+            p[k]*=scale*(diagonal.empty() ? 1. : diagonal[k]);
         for (const auto &i : history) {
             double b = i.alpha - i.rho * dot(i.y, p);
             for (size_t k = 0; k < x.size(); ++k) p[k] += b * i.s[k];
@@ -473,7 +468,7 @@ template<int S> class Search {
         std::vector<int> order, mate;
         Vec length, gain;
     } lastNNI;
-    int cachedStride = 0, cachedFirst = 0;
+    int cachedStride = 0;
     using Storage = std::vector<M,boost::alignment::aligned_allocator<M,64>>;
     Storage cache;
     std::vector<Storage> workers;
@@ -635,18 +630,17 @@ template<int S> class Search {
 
     // Wide passes stream through one tile per worker. Only a local fit
     // reserves the larger cache, for its distinct boundary products.
-    void cpu(const Plan &plan, int stride, int samples, double *partial, double *delta,
-             int first=0, int threads=omp_get_max_threads()) {
+    void cpu(const Plan &plan, int stride, int samples, double *partial, double *delta) {
+        const int threads=omp_get_max_threads();
         const int blocks = (samples+group-1)/group;
         const size_t entries = size_t(plan.base)*((samples+lanes-1)/lanes);
         const size_t budget=size_t(plan.branches ? 16 : 2)<<30;
         const bool keep = entries && entries*sizeof(M)<=budget;
-        const bool reuse = keep && cached==version && cachedStride==stride && cachedFirst==first;
+        const bool reuse = keep && cached==version && cachedStride==stride;
         if (keep && !reuse) {
             if (cache.size()<entries) Storage(entries).swap(cache);
             cached = version;
             cachedStride = stride;
-            cachedFirst = first;
         }
         // Distribute individual tiles when a partial team would dominate
         // the last group. Fold them into groups in pattern order below.
@@ -665,7 +659,7 @@ template<int S> class Search {
             for (int task=0; task<tasks; ++task) {
                 double *row = (grain==lanes ? scratch.data() : partial) + size_t(task)*plan.rows();
                 for (int pos=task*grain; pos<std::min(samples,(task+1)*grain); pos+=lanes) {
-                    const int p=(first+pos)*stride;
+                    const int p=pos*stride;
                     M *base=keep ? cache.data()+size_t(pos/lanes)*plan.base : nullptr;
                     Messages m{base,temp.data(),keep ? plan.base : 0};
                     double root[lanes]={}, value[lanes], da[lanes];
@@ -714,32 +708,15 @@ template<int S> class Search {
     }
     Vec evaluate(const Plan &plan, int stride, Vec *delta=nullptr) {
         const int samples=samplesFor(stride), blocks=(samples+group-1)/group;
-        if (delta) delta->resize(size_t(plan.scores.size()-1)*unique);
-        double *dst = delta ? delta->data() : nullptr;
-        Vec partial(size_t(blocks)*plan.rows());
-#if USE_CUDA
-        if (gpu) {
-            // Give each backend whole reduction groups. The host owns the
-            // tail, including any partial SIMD tile. Leave short batches
-            // on the device to avoid paying a second scheduling cost.
-            // Weight a device like 48 CPU workers for a dense state sum.
-            // This affects partitioning alone, never the reduction tree.
-            const int workers=omp_get_max_threads()-1;
-            const int host=int(int64_t(blocks)*workers/(workers+48));
-            if (host>=4 && S==20) {
-                const int first=(blocks-host)*group;
-                auto device=std::async(std::launch::async,[&] {
-                    gpu->evaluate(plan,kernel,transition,derivative,stride,first,version,partial.data(),dst);
-                });
-                cpu(plan,stride,samples-first,partial.data()+size_t(blocks-host)*plan.rows(),dst,first,workers);
-                device.get();
-            } else {
-                gpu->evaluate(plan,kernel,transition,derivative,stride,samples,version,partial.data(),dst);
-            }
-        } else
-#endif
-            cpu(plan,stride,samples,partial.data(),dst);
         Vec result(plan.rows());
+#if USE_CUDA
+        if (gpu && gpu->evaluate(plan,kernel,transition,derivative,stride,samples,version,
+                                 result.data(),delta ? int(plan.scores.size()-1) : 0))
+            return result;
+#endif
+        if (delta) delta->resize(size_t(plan.scores.size()-1)*unique);
+        Vec partial(size_t(blocks)*plan.rows());
+        cpu(plan,stride,samples,partial.data(),delta ? delta->data() : nullptr);
         for (int block=0; block<blocks; ++block)
             for (int k=0; k<plan.rows(); ++k) result[k]+=partial[size_t(block)*plan.rows()+k];
         return result;
@@ -783,39 +760,55 @@ template<int S> class Search {
             g.back()=-shape/total;
             return -v[0]/total;
         };
-        double f=minimize(x,iterations,tolerance/total,tree.order.size(),objective);
+        // In sqrt(length), Poisson event information is four per site.
+        // Treating repeated substitutions as unobserved lowers it by
+        // t/(exp(t)-1). Use its first-order inverse for long edges.
+        // Shape, in contrast, changes all edges at once. Scale it by
+        // the Poisson information of the four conditional rate means.
+        double up[4], down[4], mean[4], information=0., length=0.;
+        gammaMeans(alpha,mean);
+        gammaMeans(alpha*std::exp(1e-5),up);
+        gammaMeans(alpha*std::exp(-1e-5),down);
+        for (int c=0; c<4; ++c) {
+            double d=(up[c]-down[c])/2e-5;
+            information+=.25*d*d/mean[c];
+        }
+        Vec diagonal;
+        for (int i : tree.order) {
+            length+=tree.length[i];
+            diagonal.push_back(1.+.5*tree.length[i]);
+        }
+        diagonal.push_back(4./(1.+information*length));
+        double f=minimize(x,iterations,tolerance/total,tree.order.size(),objective,diagonal);
         if (x!=applied) apply(x);
         return -f*total;
     }
 
-    Vec neighbors(Vec *delta=nullptr, int stride=1) {
-        // A failed batch can restore a tree after trials have invalidated
-        // its messages. Reuse fixed-length scores only on full state equality.
-        if (!delta && lastNNI.stride==stride && lastNNI.alpha==alpha &&
-            lastNNI.order==tree.order && lastNNI.mate==tree.mate && lastNNI.length==tree.length)
+    void alternatives(Plan &plan, int i) const {
+        int v=tree.mate[i];
+        for (int c : {next(v),prev(v)}) {
+            int h=plan.add(slot(next(i)),slot(c),matrixId[i]);
+            plan.scores.push_back({h,slot(prev(i)),slot(c==next(v) ? prev(v) : next(v)),-1});
+        }
+    }
+
+    Vec neighbors(int stride) {
+        if (lastNNI.stride==stride && lastNNI.alpha==alpha && lastNNI.order==tree.order &&
+            lastNNI.mate==tree.mate && lastNNI.length==tree.length)
             return lastNNI.gain;
         Plan plan=pruning();
-        for (int i : tree.order) {
-            if (i/3<tree.tips) continue;
-            int v=tree.mate[i];
-            for (int c : {next(v),prev(v)}) {
-                int h=plan.add(slot(next(i)),slot(c),matrixId[i]);
-                plan.scores.push_back({h,slot(prev(i)),slot(c==next(v) ? prev(v) : next(v)),-1});
-            }
-        }
-        Vec scores=evaluate(plan,stride,delta), result(2*tree.order.size());
+        for (int i : tree.order) if (i/3>=tree.tips) alternatives(plan,i);
+        Vec scores=evaluate(plan,stride), result(2*tree.order.size());
         int j=1;
         for (size_t k=0; k<tree.order.size(); ++k)
             if (tree.order[k]/3>=tree.tips)
                 for (int side=0; side<2; ++side) result[2*k+side]=scores[j++];
-        if (!delta) {
-            lastNNI.stride=stride;
-            lastNNI.alpha=alpha;
-            lastNNI.order=tree.order;
-            lastNNI.mate=tree.mate;
-            lastNNI.length=tree.length;
-            lastNNI.gain=result;
-        }
+        lastNNI.stride=stride;
+        lastNNI.alpha=alpha;
+        lastNNI.order=tree.order;
+        lastNNI.mate=tree.mate;
+        lastNNI.length=tree.length;
+        lastNNI.gain=result;
         return result;
     }
     void interchange(int pick) {
@@ -934,7 +927,7 @@ template<int S> class Search {
             }
         };
         const int n=tree.tips;
-        const bool exhaustive=n<=GammaTree::fullWalkLimit(S);
+        const bool exhaustive=exhaustiveWalks(n,S);
         const int width=int(std::ceil(std::sqrt(n)));
         const int local=int(std::ceil(2*std::log2(n)));
         const int limit=std::max({12,4*width,n/8});
@@ -949,9 +942,14 @@ template<int S> class Search {
         // On the host a walk releases its slots immediately. Group sampled
         // walks so one prefix serves many cuts for every tile. Complete
         // walks keep the original deterministic shortlist boundaries.
-        constexpr int maxVisits=1<<19;
-        const int batch=exhaustive || model.cuda ? std::max(2048,4*n) : maxVisits;
-        int walks=0, visited=0, deepest=0;
+        const int batch=std::max(exhaustive || model.cuda ? 2048 : 1<<19,4*n);
+        // There are six walk directions per internal vertex. Each gets a
+        // local walk. Stems share one more such round for deeper visits.
+        // A ladder can have O(n) stems, so a separate sqrt(n) allowance
+        // for every stem would cost O(n^1.5) visits on that topology.
+        int64_t extra=6LL*(n-2)*local;
+        int walks=0, deepest=0;
+        int64_t visited=0;
         auto flush=[&]() {
             if (visits.empty()) return;
             Vec value=evaluate(plan,stride);
@@ -1008,9 +1006,12 @@ template<int S> class Search {
                 bool weak=std::max(nni[j],nni[j+1])>=-barrier;
                 // Rotate by vertex, not by half-edge: a residue class
                 // of half-edge indices would always select the same port.
-                if (!exhaustive && !weak && !stem && (q/3+sweep)%3) continue;
+                if (!exhaustive && !weak && !stem && (q/3+sweep)%cutPartitions) continue;
                 int b=a==next(q) ? prev(q) : next(q);
-                int budget=exhaustive ? n : (stem ? std::max(width,local) : local);
+                const int start=int(visits.size());
+                int budget=exhaustive ? n : local;
+                if (!exhaustive && stem && width>local)
+                    budget+=int(std::min<int64_t>(extra,width-local));
                 // Best-first walk by evolutionary distance per descendant.
                 // Cap the mass discount so long stems remain expensive.
                 // An explicit SPR length is still a hard hop bound.
@@ -1039,6 +1040,7 @@ template<int S> class Search {
                             else front.push({f.distance+cost,exit,k,exit});
                         }
                 }
+                if (!exhaustive) extra-=std::max(0,int(visits.size())-start-local);
                 if (int(visits.size())>=batch) flush();
             }
         }
@@ -1148,18 +1150,24 @@ template<int S> class Search {
         int i=tree.order[pick/2], v=tree.mate[i];
         return {{next(i),pick%2 ? prev(v) : next(v),prev(i),pick%2 ? next(v) : prev(v),i}};
     }
-    bool refineSplits(double &current, int stride, bool fine=false) {
-        Vec nni=neighbors(nullptr,stride);
+    bool refineSplits(double &current, int stride, bool fine=false,
+                      std::vector<bool> *active=nullptr) {
+        Vec nni=neighbors(stride);
         std::vector<int> picks;
         for (int k=0; k<int(tree.order.size()); ++k)
             if (tree.order[k]/3>=tree.tips) {
+                if (active && !active->empty()) {
+                    const int i=tree.order[k];
+                    if (!(*active)[i/3] && !(*active)[tree.mate[i]/3]) continue;
+                }
                 picks.push_back(2*k);
                 picks.push_back(2*k+1);
             }
+        if (picks.empty()) return false;
         std::stable_sort(picks.begin(),picks.end(),[&](int a,int b){return nni[a]>nni[b];});
         int width=int(std::ceil(std::sqrt(tree.tips)));
         int limit=fine ? width : 4*width;
-        const bool sampled=tree.tips>GammaTree::fullWalkLimit(S);
+        const bool sampled=!exhaustiveWalks(tree.tips,S);
         if (sampled && !fine) {
             // Include both alternatives independently whenever their
             // fixed-length likelihood loss is within two log site counts.
@@ -1224,12 +1232,20 @@ template<int S> class Search {
             for (int e : q) busy[e/3]=busy[tree.mate[e]/3]=true;
             batch.push_back(j);
         }
-        return accept(current,stride,int(batch.size()),[&](int k) {
+        // Only quartets adjacent to a previously accepted move have
+        // changed incident edges. Refit those first, then recheck globally.
+        const double before=current;
+        bool changed=accept(current,stride,int(batch.size()),[&](int k) {
             int j=batch[k];
             auto q=quartet(picks[j]);
             for (int i=0; i<5; ++i) tree.link(q[i],tree.mate[q[i]],lengths[5*j+i]);
             interchange(picks[j]);
         });
+        if (changed && active) {
+            if (current-before<Constants::treeLogLkDelta) active->clear();
+            else active->swap(busy);
+        }
+        return changed;
     }
 
     void regraft(const Move &move) {
@@ -1288,7 +1304,7 @@ template<int S> class Search {
         const int width=int(std::ceil(std::sqrt(tree.tips)));
         // A larger sample on later partitions reduces the chance that
         // short or sparsely covered moves are missed on every pass.
-        const bool sampled=tree.tips>GammaTree::fullWalkLimit(S);
+        const bool sampled=!exhaustiveWalks(tree.tips,S);
         const int target=std::max(sampled ? 256*(number+1) : 128,8192/width);
         const int screenStride=std::max(stride,thin(target));
         auto moves=screen(nni,radius,screenStride,number);
@@ -1318,7 +1334,7 @@ template<int S> class Search {
     double climb(double current, int stride, int nniRounds, int sweeps, int radius) {
         int changes=0, number=0;
         while (nniRounds>0 || number<sweeps) {
-            Vec nni=neighbors(nullptr,stride);
+            Vec nni=neighbors(stride);
             auto picks=disjoint(nni,true);
             if (nniRounds>0 && accept(current,stride,int(picks.size()),
                                       [&](int k){interchange(picks[k]);})) {
@@ -1331,10 +1347,6 @@ template<int S> class Search {
                 current=fit(3,.01,stride);
                 changes=0;
                 continue;
-            } else if (number<sweeps && tree.tips>GammaTree::fullWalkLimit(S)) {
-                // A quiet partition does not imply that the other cuts
-                // have been visited.
-                continue;
             } else break;
             if (changes>=3) {
                 current=fit(3,.01,stride);
@@ -1345,7 +1357,7 @@ template<int S> class Search {
     }
 
     void perturb(int trial, int stride) {
-        auto weak=disjoint(neighbors(nullptr,stride),false);
+        auto weak=disjoint(neighbors(stride),false);
         int count=std::min(int(weak.size()),int(std::ceil(std::sqrt(tree.tips)/2)));
         for (int j=0; j<count; ++j) {
             int k=weak[(j+trial*count/2)%weak.size()];
@@ -1355,95 +1367,115 @@ template<int S> class Search {
         }
         tree.orient();
     }
-    // Center the two log-likelihood differences against the incumbent.
-    // Original columns are drawn with replacement, then pooled by pattern.
-    // Streaming batches bound memory independently of the replicate count.
+    // Keep each split's alternatives together. A device batch retains
+    // contrasts across all resamples. On the host only a bounded band
+    // of rows survives pruning. Replay the same column draws in either
+    // case, leaving the process RNG advanced by exactly one bootstrap.
     Vec support(int replicates) {
         Vec result(tree.order.size(), -1);
-        Vec delta;
-        Vec sums = neighbors(replicates ? &delta : nullptr);
         std::vector<int> split;
-        for (size_t k = 0; k < tree.order.size(); ++k) {
-            if (tree.order[k]/3 < tree.tips) continue;
-            const double gain = std::max(sums[2*k], sums[2*k+1]);
-            if (gain > Constants::treeLogLkDelta) {
-                ++model.badSplits;
-                model.worstDelta = std::max(model.worstDelta, gain);
-            }
-            split.push_back(int(k));
-            result[k] = 0;
-        }
-        if (!replicates) return result;
-        constexpr int block = 32;
-        // Fill consecutive histograms before transposing for SIMD. Random
-        // draws then touch one count per pattern instead of a whole batch.
-        std::vector<uint32_t> counts(size_t(unique)*block), hist(counts.size());
-        for (int first = 0; first < replicates; first += block) {
-            const int size = std::min(block, replicates - first);
-            std::fill(hist.begin(), hist.end(), 0);
-            for (int r = 0; r < size; ++r)
-                for (int t = 0; t < model.sites; ++t) {
-                    int col = std::min(model.sites-1, int(knuth_rand()*model.sites));
-                    ++hist[size_t(r)*unique+patterns.id[col]];
-                }
-            #pragma omp parallel for schedule(static) if(unique>4096)
-            for (int p=0; p<unique; ++p)
-                for (int r=0; r<block; ++r)
-                    counts[size_t(p)*block+r]=hist[size_t(r)*unique+p];
-            Vec draws(split.size()*2*block);
+        for (int k=0; k<int(tree.order.size()); ++k)
+            if (tree.order[k]/3>=tree.tips) split.push_back(k);
+        const size_t band=size_t(64)<<20;
+        int capacity=std::max<size_t>(1,band/(size_t(unique)*2*sizeof(double)));
 #if USE_CUDA
-            if (gpu) gpu->bootstrap(int(split.size()),first ? nullptr : delta.data(),counts.data(),block,draws.data());
-            else
+        if (gpu && gpu->splitCapacity()) capacity=gpu->splitCapacity();
 #endif
-            {
-                #pragma omp parallel for schedule(static)
-                for (int i=0; i<int(split.size())*2; ++i) {
-                    const double *d=delta.data()+size_t(i)*unique;
-                    double *out=draws.data()+i*block;
-                    for (int p=0; p<unique; ++p) {
-                        #pragma omp simd
-                        for (int r=0; r<block; ++r) out[r]+=d[p]*counts[size_t(p)*block+r];
+        if (!replicates) capacity=int(split.size());
+        // One pattern-major histogram and one pair of sums per split.
+        const int block=std::min<size_t>(32,std::max<size_t>(1,band/
+            (size_t(unique)*sizeof(uint32_t)+2*split.size()*sizeof(double))));
+        KnuthCheckpoint checkpoint;
+        std::vector<uint32_t> counts(replicates ? size_t(unique)*block : 0);
+        for (int begin=0; begin<int(split.size()); begin+=capacity) {
+            const int count=std::min(capacity,int(split.size())-begin);
+            Plan plan=pruning();
+            for (int j=0; j<count; ++j)
+                alternatives(plan,tree.order[split[begin+j]]);
+            Vec delta, sums=evaluate(plan,1,replicates ? &delta : nullptr);
+            for (int j=0; j<count; ++j) {
+                const double gain=std::max(sums[1+2*j],sums[2+2*j]);
+                if (gain>Constants::treeLogLkDelta) {
+                    ++model.badSplits;
+                    model.worstDelta=std::max(model.worstDelta,gain);
+                }
+                result[split[begin+j]]=0;
+            }
+            if (!replicates) break;
+            if (begin) checkpoint.restore();
+            Vec draws(size_t(count)*2*block);
+            for (int first=0; first<replicates; first+=block) {
+                const int size=std::min(block,replicates-first);
+                std::fill(counts.begin(),counts.end(),0);
+                for (int r=0; r<size; ++r)
+                    for (int t=0; t<model.sites; ++t) {
+                        int col=std::min(model.sites-1,int(knuth_rand()*model.sites));
+                        ++counts[size_t(patterns.id[col])*block+r];
+                    }
+#if USE_CUDA
+                if (delta.empty()) gpu->bootstrap(count,counts.data(),block,draws.data());
+                else
+#endif
+                {
+                    std::fill(draws.begin(),draws.end(),0.);
+                    #pragma omp parallel for schedule(static)
+                    for (int i=0; i<2*count; ++i) {
+                        const double *d=delta.data()+size_t(i)*unique;
+                        double *out=draws.data()+size_t(i)*block;
+                        for (int p=0; p<unique; ++p) {
+                            #pragma omp simd
+                            for (int r=0; r<block; ++r) out[r]+=d[p]*counts[size_t(p)*block+r];
+                        }
+                    }
+                }
+                for (int j=0; j<count; ++j) {
+                    const double gap=-std::max(sums[1+2*j],sums[2+2*j]);
+                    if (gap<=0) continue;
+                    const double *a=draws.data()+size_t(2*j)*block, *b=a+block;
+                    for (int r=0; r<size; ++r) {
+                        double x=a[r]-sums[1+2*j], y=b[r]-sums[2+2*j];
+                        const double high=std::max(x,y), low=std::min(x,y);
+                        result[split[begin+j]]+=std::max(high,0.)-std::max(low,std::min(0.,high))<gap;
                     }
                 }
             }
-            for (int i=0; i<int(split.size()); ++i) {
-                const int k=split[i];
-                const double gap=-std::max(sums[2*k],sums[2*k+1]);
-                if (gap<=0) continue;
-                const double *a=draws.data()+2*i*block, *b=a+block;
-                for (int r = 0; r < size; ++r) {
-                    double x = a[r] - sums[2*k], y = b[r] - sums[2*k+1];
-                    const double high = std::max(x,y), low = std::min(x,y);
-                    result[k] += std::max(high,0.0) - std::max(low,std::min(0.0,high)) < gap;
-                }
-            }
         }
-        for (int k : split) result[k] /= replicates;
+        if (replicates) for (int k : split) result[k]/=replicates;
         return result;
     }
 
-public:
-    Search(GammaTree &in, std::ostream &out) :
-            model(in), tree(in), patterns(in), log(out), transition(tree.order.size()),
-            matrixId(tree.mate.size()), unique(patterns.weight.size()), tiles((unique+lanes-1)/lanes) {
-        size_t observed=0;
-        for (const auto &row : patterns.code)
-            observed+=std::count_if(row.begin(),row.end(),[](unsigned char x){return x<S;});
-        // With sampled cuts, spend the saved work on observed patterns.
-        coverage=tree.tips<=GammaTree::fullWalkLimit(S) ? 1.0 :
-                 double(observed)/(unique*double(tree.tips));
-        P q;
-        matrix(q,0,true);
-        std::copy_n(model.frequency,S,kernel.pi);
-        for (int i=0; i<S; ++i) std::copy_n(q.a[0][i],S,kernel.q[i]);
-#if USE_CUDA
-        if (model.cuda) gpu.reset(new Device<S>(patterns.code,patterns.weight));
-#endif
+    // The three cut partitions share weak edges and long stems.
+    // Interleave each partition with NNI and a length update.
+    // Optimizing the whole topology on a second, thinned alignment
+    // would undo the warm start before the full-data acceptance test.
+    double rotatingSearch(int rounds, int radius) {
+        double current=fit(9,.01);
+        log << "G4 initial LogLk " << current << " alpha " << alpha << " stride 1" << std::endl;
+        const int passes=std::min(cutPartitions,rounds);
+        for (int j=0; j<passes; ++j) {
+            auto nni=neighbors(1);
+            auto picks=disjoint(nni,true);
+            if (accept(current,1,int(picks.size()),[&](int k){interchange(picks[k]);})) {
+                log << "G4 NNI pass " << j+1 << " LogLk " << current << std::endl;
+                nni=neighbors(1);
+            }
+            if (sweep(current,1,nni,radius,j))
+                log << "G4 SPR sweep " << j+1 << " stride 1 LogLk " << current << std::endl;
+            if (j+1<passes) current=fit(3,.01);
+        }
+        current=fit(5,.005);
+        if (refineSplits(current,1))
+            log << "G4 five-branch NNI LogLk " << current << std::endl;
+        // A changed quartet exposes new regraft locations. Finish the
+        // second rotation even when one partition has no improving cut.
+        for (int j=0; j<passes; ++j)
+            if (sweep(current,1,neighbors(1),radius,j))
+                log << "G4 SPR revisit " << j+1 << " stride 1 LogLk " << current << std::endl;
+        log << "G4 incumbent LogLk " << current << std::endl;
+        return current;
     }
 
-    void run(int rounds, int radius, int replicates) {
-        const auto precision=log.precision();
-        log << "G4 patterns " << unique << "/" << model.sites << std::setprecision(12) << std::endl;
+    double completeSearch(int rounds, int radius) {
         int n=tree.tips;
         const double work=double(n)*unique*S*S;
         const int trials=std::min(3,int(std::ceil(std::sqrt(4e7/work))));
@@ -1477,14 +1509,21 @@ public:
             current=climb(current,1,rounds,sweeps ? 2 : 0,radius);
         }
         current=fit(5,.005);
+        std::vector<bool> active;
         for (int j=0; j<rounds; ++j) {
-            if (!refineSplits(current,1)) {
+            const double before=current;
+            if (!refineSplits(current,1,false,&active)) {
+                if (!active.empty()) {
+                    active.clear();
+                    continue;
+                }
                 // Exchange breadth for depth before declaring a local
                 // optimum on a pilot-ranked set of alternative splits.
                 if (thin(std::max(4096,196608/int(std::ceil(std::sqrt(n)))))==1 ||
                     !refineSplits(current,1,true)) break;
             }
             log << "G4 five-branch NNI LogLk " << current << std::endl;
+            if (current-before<Constants::treeLogLkDelta) break;
         }
         log << "G4 incumbent LogLk " << current << std::endl;
         for (int t=0; sweeps && t<trials; ++t) {
@@ -1492,11 +1531,7 @@ public:
             double shape=alpha;
             perturb(t,1);
             double other=fit(2,.01);
-            // Complete a rotation after the quartet fits have changed
-            // which neighboring components can be profitably moved.
-            int passes=n>GammaTree::fullWalkLimit(S) ? std::min(3,sweeps) : 1;
-            other=climb(other,1,std::min(4,rounds),passes,radius);
-            if (passes>1) refineSplits(other,1);
+            other=climb(other,1,std::min(4,rounds),1,radius);
             other=fit(2,.01);
             log << "G4 perturbation " << t+1 << " LogLk " << other << std::endl;
             if (other>current+.001) current=other;
@@ -1506,6 +1541,33 @@ public:
                 prepare();
             }
         }
+        return current;
+    }
+
+public:
+    Search(GammaTree &in, std::ostream &out) :
+            model(in), tree(in), patterns(in), log(out), transition(tree.order.size()),
+            matrixId(tree.mate.size()), unique(patterns.weight.size()), tiles((unique+lanes-1)/lanes) {
+        size_t observed=0;
+        for (const auto &row : patterns.code)
+            observed+=std::count_if(row.begin(),row.end(),[](unsigned char x){return x<S;});
+        // With sampled cuts, spend the saved work on observed patterns.
+        coverage=exhaustiveWalks(tree.tips,S) ? 1.0 :
+                 double(observed)/(unique*double(tree.tips));
+        P q;
+        matrix(q,0,true);
+        std::copy_n(model.frequency,S,kernel.pi);
+        for (int i=0; i<S; ++i) std::copy_n(q.a[0][i],S,kernel.q[i]);
+#if USE_CUDA
+        if (model.cuda) gpu.reset(new Device<S>(patterns.code,patterns.weight));
+#endif
+    }
+
+    void run(int rounds, int radius, int replicates) {
+        const auto precision=log.precision();
+        log << "G4 patterns " << unique << "/" << model.sites << std::setprecision(12) << std::endl;
+        const bool rotating=rounds && radius && !exhaustiveWalks(tree.tips,S);
+        double current=rotating ? rotatingSearch(rounds,radius) : completeSearch(rounds,radius);
         current=fit(6,.001);
         log << "G4 final LogLk " << current << " alpha " << alpha << std::setprecision(precision) << std::endl;
         Vec sh=support(replicates);
