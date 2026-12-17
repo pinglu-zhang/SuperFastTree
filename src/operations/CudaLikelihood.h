@@ -20,9 +20,9 @@ struct CudaTree {
             return overflow + (size_t(index - resident) * sites + pos) * 20;
         return vectors + (size_t(index) * sites + pos) * 20;
     }
-    __device__ const double *get(int node, int pos, int codeStride) const {
+    __device__ const double *get(int node, int pos, int codeStride, const int *positions=nullptr) const {
         if (node < leaves) {
-            const int c = codes[size_t(node) * codeStride + pos];
+            const int c = codes[size_t(node) * codeStride + (positions ? positions[pos] : pos)];
             return c == 20 ? nullptr : model->freq[c];
         }
         const double *p = profile(node, pos);
@@ -52,7 +52,8 @@ public:
     void transfer(const int *ids, int nodes, bool upload);
     double logLikelihood(const std::vector<CudaBranch> &postorder, const double *rates, int count,
                          const int64_t *ratecat);
-    void sweep(const std::vector<CudaBranch> &postorder, const double *rates, int count, double *result);
+    void sweep(const std::vector<CudaBranch> &postorder, const double *rates, int count, double *result,
+               const std::vector<int> &positions = {});
     bool recompute(const std::vector<CudaBranch> &postorder, const double *rates, int count,
                    const int64_t *ratecat);
 };

@@ -263,6 +263,7 @@ AbsFastTreeImpl(void)::run() {
                 DistanceMatrix <Precision, op_t::ALIGNMENT> tmatAsDist = {};
                 /* Convert profiles to use the transition matrix */
                 transMatToDistanceMat(tmatAsDist);
+                nj.indexColumns();
                 nj.recomputeProfiles(tmatAsDist);
 
                 double lastloglk = -1e20;

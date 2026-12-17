@@ -86,7 +86,11 @@ AbsNeighbourJoining(void)::transferML(const std::vector<int> &nodes, bool upload
                 for (int64_t i = 0; i < nPos; ++i)
                     if (p.weights[i]) std::copy_n(row + i * 20, 20, p.vectors + (packed++) * nCodeSize);
             }
-            staleML[ids[j]] = false;
+            // The mapped bank owns these profiles once staged. Release
+            // their packed ME buffers as the import progresses.
+            const bool release=upload && !deviceML && engine.spilled();
+            if (release) p.reset();
+            staleML[ids[j]]=release;
         }
         if (upload) engine.transfer(ids, count, true);
     }
@@ -100,12 +104,6 @@ AbsNeighbourJoining(veryfasttree::CudaTree)::cudaTree() {
             if (i != root) nodes.push_back(i);
         staleML.assign(maxnode, false);
         transferML(nodes, true);
-        if (engine.spilled()) {
-            for (int i : nodes) {
-                profiles[i].reset();
-                staleML[i] = true;
-            }
-        }
         deviceML = true;
     }
     return engine.tree();
@@ -168,7 +166,15 @@ AbsNeighbourJoining(bool)::cudaSweep(const std::vector<numeric_t, typename op_t:
     const std::vector<double> values(categories.begin(), categories.end());
     site_loglk.resize(values.size() * nPos);
     deviceML = false; // The sweep reuses the downward storage for uniform-rate trees.
-    cudaLikelihood().sweep(cudaBranches(), values.data(), values.size(), site_loglk.data());
+    if (columns && columns->repeated()) {
+        const size_t count=columns->first.size();
+        std::vector<double> compact(values.size()*count);
+        cudaLikelihood().sweep(cudaBranches(),values.data(),values.size(),compact.data(),columns->first);
+        #pragma omp parallel for schedule(static)
+        for (int c=0; c<int(values.size()); ++c)
+            for (int64_t p=0; p<nPos; ++p)
+                site_loglk[c*nPos+p]=compact[c*count+columns->id[p]];
+    } else cudaLikelihood().sweep(cudaBranches(), values.data(), values.size(), site_loglk.data());
     return true;
 }
 
