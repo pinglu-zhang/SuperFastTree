@@ -130,11 +130,14 @@ __global__ void copyProfiles(CudaTree tree, const int *nodes, double *buffer) {
 // invalidates those profiles and uses the same allocation for both its
 // live vectors and its ordered factors. Sites are independent across tiles.
 struct Layout {
-    int resident, tile, batch;
+    int resident, tile, batch, waveCapacity;
     size_t doubles;
     Layout(int n, int l, int cats, size_t limit) {
         size_t available, total;
         cudaCheck(cudaMemGetInfo(&available, &total));
+        // Of the quarter outside the sweep bank, reserve one fourth for
+        // quartet scratch. Each concurrent trial needs 16 AA profiles.
+        waveCapacity = int(std::max<size_t>(1, available / 16 / (16 * 20 * sizeof(double) * l)));
         const size_t perSite = size_t(n / 2) * 20 + n;
         const size_t budget = std::max(perSite, std::min(limit, available * 3 / 4) / sizeof(double));
         resident = std::min<size_t>(n, budget / (size_t(l) * 20));
@@ -173,13 +176,21 @@ struct CudaLikelihood::Storage {
           layout(n, l, cats, limit),
           codes(size_t(n) * l), model(1), branches(n), vectors(layout.doubles),
           scores(n), categories(cats), output(size_t(l) * cats),
-          overflow(size_t(n - layout.resident) * l * 20), assignments(l),
+          overflow(0), assignments(l),
           ids(chunkSize), packed(size_t(chunkSize) * l * 20), staging(packed.size()), ordered(n),
           tree{n, l, codes.data(), vectors.data(), model.data(), overflow.data(), layout.resident},
           minimum(minRelative) {
         int device;
         cudaCheck(cudaGetDevice(&device));
         cudaCheck(cudaDeviceGetAttribute(&sharedBytes, cudaDevAttrMaxSharedMemoryPerBlock, device));
+    }
+
+    // Uniform-rate sweeps pack live nodes into the device bank. Only
+    // random-access CAT operations need the full tree's mapped tail.
+    CudaTree residentTree() {
+        overflow.grow(size_t(nodes - layout.resident) * sites * 20, stream);
+        tree.overflow = overflow.data();
+        return tree;
     }
 
     // Stable counting sort by dependency level, retaining each node's
@@ -233,7 +244,9 @@ CudaLikelihood::CudaLikelihood(int n, int l, int cats, double minRelative, const
 }
 
 CudaLikelihood::~CudaLikelihood() = default;
-CudaTree CudaLikelihood::tree() { return storage->tree; }
+CudaTree CudaLikelihood::tree() { return storage->residentTree(); }
+int CudaLikelihood::waveCapacity() const { return storage->layout.waveCapacity; }
+bool CudaLikelihood::spilled() const { return storage->layout.resident < storage->nodes; }
 int CudaLikelihood::chunk() const { return storage->chunkSize; }
 double *CudaLikelihood::stage() { return storage->staging.data(); }
 
@@ -259,9 +272,9 @@ void CudaLikelihood::transfer(const int *ids, int nodes, bool upload) {
     const dim3 grid(nodes, std::min<size_t>(65535, blocks), (blocks + 65534) / 65535);
     if (upload) {
         s.stream.upload(s.packed.data(), stage(), nodes * stride);
-        copyProfiles<true><<<grid, block, 0, s.stream>>>(s.tree, s.ids.data(), s.packed.data());
+        copyProfiles<true><<<grid, block, 0, s.stream>>>(s.residentTree(), s.ids.data(), s.packed.data());
     } else {
-        copyProfiles<false><<<grid, block, 0, s.stream>>>(s.tree, s.ids.data(), s.packed.data());
+        copyProfiles<false><<<grid, block, 0, s.stream>>>(s.residentTree(), s.ids.data(), s.packed.data());
         s.stream.download(stage(), s.packed.data(), nodes * stride);
     }
     s.stream.wait();
@@ -270,6 +283,7 @@ void CudaLikelihood::transfer(const int *ids, int nodes, bool upload) {
 double CudaLikelihood::logLikelihood(const std::vector<CudaBranch> &postorder, const double *rates,
                                     int count, const int64_t *ratecat) {
     auto &s = *storage;
+    s.residentTree();
     int rows = postorder.size();
     std::copy(postorder.begin(), postorder.end(), s.ordered.data());
     const auto &root = postorder.back();
@@ -325,6 +339,7 @@ bool CudaLikelihood::recompute(const std::vector<CudaBranch> &postorder, const d
     auto &s = *storage;
     const size_t shared = size_t(count) * 40 * sizeof(double);
     if (shared > size_t(s.sharedBytes)) return false;
+    s.residentTree();
     s.prepare(postorder, rates, count, false);
     s.stream.upload(s.assignments.data(), ratecat, s.sites);
     int start = 0;

@@ -44,6 +44,8 @@ public:
                    const std::vector<const char *> &codes, size_t profileBytes = size_t(-1));
     ~CudaLikelihood();
     CudaTree tree();
+    int waveCapacity() const;
+    bool spilled() const;
     int chunk() const;
     double *stage();
     void transfer(int first, int nodes, bool upload);

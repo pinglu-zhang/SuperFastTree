@@ -1,5 +1,6 @@
 
 #include "Knuth.h"
+#include <algorithm>
 #ifndef __STDC__ /*Fix MSVS windows*/
     #define __STDC__
 #endif
@@ -105,6 +106,17 @@ long ran_arr_cycle()
 }
 
 /* end of code from Knuth */
+
+veryfasttree::KnuthCheckpoint::KnuthCheckpoint() : cursor(ran_arr_ptr) {
+    std::copy_n(ran_x, KK, state);
+    std::copy_n(ran_arr_buf, QUALITY, buffer);
+}
+
+void veryfasttree::KnuthCheckpoint::restore() const {
+    std::copy_n(state, KK, ran_x);
+    std::copy_n(buffer, QUALITY, ran_arr_buf);
+    ran_arr_ptr = cursor;
+}
 
 void veryfasttree::knuth_seed(long seed) {
     ran_start(seed);

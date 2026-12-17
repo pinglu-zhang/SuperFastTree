@@ -60,6 +60,18 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     if (cuts.size() < 16) return false;
     if (ml) {
         if (!transmat || options.fastexp || 40 * rates.rates.size() > 6144) return false;
+        // An off-device CAT tail is already mapped into host memory.
+        // Stream independent cuts through the available quartet scratch.
+        // The collar stays frozen across batches just as in one wide wave.
+        if (cudaLikelihood().spilled()) {
+            const int batch=likelihood->waveCapacity();
+            for (int i=0; i<int(cuts.size()); i+=batch) {
+                std::vector<int64_t> wave(cuts.begin()+i,cuts.begin()+std::min(i+batch,int(cuts.size())));
+                runCudaCuts(wave,traversal,true,stats,done,changes,maxDelta);
+            }
+            fetchCollar(traversal);
+            return true;
+        }
         // Each wave needs a dependent round trip, even when a single cut
         // remains. Estimate its useful width from the unpruned subtrees.
         // Choose the backend before allocating ancestor slots so a change

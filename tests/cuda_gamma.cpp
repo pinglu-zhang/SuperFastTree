@@ -15,7 +15,7 @@ void same(double a, double b) {
 // Reference is scalar site-by-site pruning. Three leaves, a rolling send
 // through a healed edge, and a change of one destination matrix exercise
 // dependency ordering, missing data, gradient rows and cache invalidation.
-template<int S> void check() {
+template<int S> void check(int width) {
     const int n=139;
     std::vector<int> weights(n);
     std::vector<std::vector<unsigned char>> code(3,std::vector<unsigned char>(n));
@@ -42,7 +42,10 @@ template<int S> void check() {
                 }
         }
     }
-    Device<S> device(code,weights), factored(code,weights);
+    // Five unfactored messages, seven score rows and their group totals.
+    size_t budget=sizeof(double)*((5*(4*S+4)+7)*width+7*((width+63)/64));
+    size_t localBudget=sizeof(double)*((6*(4*S+4)+4)*width+4*((width+63)/64));
+    Device<S> device(code,weights,budget), factored(code,weights,localBudget);
     Plan plan;
     for (int i=0; i<3; ++i) plan.add(-1,-1,i,i);
     plan.base=plan.prefix=plan.matrices=3;
@@ -56,8 +59,10 @@ template<int S> void check() {
             std::swap(p[0],p[1]);
             std::swap(qp[0],qp[1]);
         }
-        std::vector<double> result(3*plan.rows()), delta(2*n), oracle(result.size());
-        device.evaluate(plan,m,p,qp,1,n,pass==2 ? 2 : 1,result.data(),delta.data());
+        std::vector<double> result(plan.rows()), delta(2*n), oracle(3*plan.rows());
+        if (!device.evaluate(plan,m,p,qp,1,n,pass==2 ? 2 : 1,result.data(),2))
+            throw std::runtime_error("valid tile did not fit");
+        cudaMemcpy(delta.data(),device.contrasts(),2*n*sizeof(double),cudaMemcpyDeviceToHost);
         for (int first=0; first<n; first+=8) {
             double tile[7]={};
             for (int j=first; j<first+8 && j<n; ++j) {
@@ -102,7 +107,7 @@ template<int S> void check() {
             }
             for (int k=0; k<7; ++k) oracle[first/group*7+k]+=tile[k];
         }
-        for (size_t k=0; k<result.size(); ++k) same(result[k],oracle[k]);
+        for (size_t k=0; k<result.size(); ++k) same(result[k],oracle[k]+oracle[k+7]+oracle[k+14]);
         // Evaluate the same last send from an unscaled boundary product.
         // Slot 4 is transient. The root and product occupy slots 0..3.
         // Change the fitted matrix between calls, retaining that boundary.
@@ -116,26 +121,23 @@ template<int S> void check() {
                      {4,0,-1,3,-1},{3,4,1,-1,-1},{5,3,-1,4,-1}};
         local.scores={{0,1,2,-1},{5,0,2,-1}};
         local.gradients={{5,0,2,4,-1}};
-        std::vector<double> packed(3*local.rows());
+        std::vector<double> packed(local.rows());
         Device<S> direct(code,weights);
         for (int trial=0; trial<2; ++trial) {
             auto matrices=p;
             if (trial) matrices[4]=p[2];
-            direct.evaluate(plan,m,matrices,qp,1,n,1,result.data(),nullptr);
-            factored.evaluate(local,m,matrices,qp,1,n,10+pass,packed.data(),nullptr);
-            for (int h=0; h<3; ++h) {
-                const double *r=result.data()+h*plan.rows();
-                const double *q=packed.data()+h*local.rows();
-                same(q[0],r[0]);
-                same(q[1],r[2]);
-                same(q[2],r[5]);
-                same(q[3],r[6]);
-            }
+            if (!direct.evaluate(plan,m,matrices,qp,1,n,1,result.data(),0) ||
+                !factored.evaluate(local,m,matrices,qp,1,n,10+pass,packed.data(),0))
+                std::abort();
+            same(packed[0],result[0]);
+            same(packed[1],result[2]);
+            same(packed[2],result[5]);
+            same(packed[3],result[6]);
         }
         std::vector<uint32_t> counts(n*32);
         std::vector<double> sums(64);
         for (size_t j=0; j<counts.size(); ++j) counts[j]=(j*13)%5;
-        device.bootstrap(1,delta.data(),counts.data(),32,sums.data());
+        device.bootstrap(1,counts.data(),32,sums.data());
         for (int r=0; r<64; ++r) {
             double v=0;
             for (int j=0; j<n; ++j) v+=delta[r/32*n+j]*counts[j*32+r%32];
@@ -178,21 +180,25 @@ void opposingRates() {
     plan.scores.push_back({a,b,missing,missing});
     plan.gradients.push_back({a,b,missing,1,-1});
     double sums[8]={}, delta[n];
-    device.evaluate(plan,m,p,qp,1,n,1,sums,delta);
+    Device<4> tiny(code,weights,1);
+    if (tiny.evaluate(plan,m,p,qp,1,n,1,sums,1))
+        throw std::runtime_error("undersized arena");
+    device.evaluate(plan,m,p,qp,1,n,1,sums,1);
+    cudaMemcpy(delta,device.contrasts(),n*sizeof(double),cudaMemcpyDeviceToHost);
     for (double d : delta) same(d,0.);
-    for (int j : {0,1}) {
-        int width=j ? 3 : 64;
-        if (std::abs(sums[4*j]/width+12288*std::log(2.))>1e-10)
-            throw std::runtime_error("lost rate category");
-        same(sums[4*j+2],-2.5*width);
-    }
+    if (std::abs(sums[0]/n+12288*std::log(2.))>1e-10)
+        throw std::runtime_error("lost rate category");
+    same(sums[2],-2.5*n);
 }
 
 int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
-    check<4>();
-    check<20>();
+    // 139 patterns need just 144 slots when the entire pass fits.
+    for (int width : {8,16,32,64,128,144,192}) {
+        check<4>(width);
+        check<20>(width);
+    }
     opposingRates();
     std::cout << "Gamma4 CUDA, scalar and cached likelihoods agree\n";
 }

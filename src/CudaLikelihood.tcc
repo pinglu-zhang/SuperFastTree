@@ -100,6 +100,12 @@ AbsNeighbourJoining(veryfasttree::CudaTree)::cudaTree() {
             if (i != root) nodes.push_back(i);
         staleML.assign(maxnode, false);
         transferML(nodes, true);
+        if (engine.spilled()) {
+            for (int i : nodes) {
+                profiles[i].reset();
+                staleML[i] = true;
+            }
+        }
         deviceML = true;
     }
     return engine.tree();
@@ -145,7 +151,8 @@ AbsNeighbourJoining(veryfasttree::CudaQuartets &)::cudaQuartets(int capacity, in
         // Cover both the partition planner's frontier and support's 64 MiB queue.
         const int64_t bytes = nPos * ((nCodeSize + 1) * sizeof(numeric_t) + sizeof(char));
         const int supportWidth = std::min<int64_t>(1024, (64 << 20) / bytes);
-        const int planned = std::min(quartetBatchLimit(), 259 + options.particioningTendencyWindow);
+        const int limit = likelihood->spilled() ? likelihood->waveCapacity() : quartetBatchLimit();
+        const int planned = std::min(limit, 259 + options.particioningTendencyWindow);
         const int width = std::max(capacity, std::max(supportWidth, planned));
         const std::vector<double> cat(rates.rates.begin(), rates.rates.end());
         waveSearch.reset(new CudaQuartets(tree, cat.size(), cat.data(), rates.ratecat.data(),

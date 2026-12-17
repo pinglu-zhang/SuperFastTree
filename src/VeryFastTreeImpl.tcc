@@ -149,18 +149,7 @@ AbsFastTreeImpl(void)::run() {
             int64_t sprRemaining = options.spr;
             int64_t MLnniToDo = (options.MLnni != -1) ? options.MLnni :
                                 (int64_t) (0.5 + 2.0 * std::log(unSeq) / std::log(2));
-            // For a short alignment on a very divergent tree, an individual
-            // column can inform more substitutions than there are columns
-            // informing a branch. Keep CAT's finer site-rate grid there.
-            // Decide once on the joining tree, before allocating ME sweeps.
-            const bool gammaSearch = (MLnniToDo > 0 || options.MLlen) && nj.useGammaSearch() &&
-                                     (unSeq <= GammaTree::fullWalkLimit(options.nCodes) ||
-                                      nj.totalLen() <= aln.nPos);
-            // When every cut can be visited under Gamma4, spend the SPR
-            // budget there. Keep one ME sweep when likelihood cuts are sampled.
-            if (MLnniToDo > 0 && gammaSearch)
-                sprRemaining = unSeq > GammaTree::fullWalkLimit(options.nCodes) ?
-                               std::min<int64_t>(1,sprRemaining) : 0;
+            const bool gammaSearch = (MLnniToDo > 0 || options.MLlen) && nj.useGammaSearch();
             if (options.verbose > 0) {
                 if (!fpInTree) {
                     log << strformat("Initial topology in %.2f seconds", progressReport.clockDiff()) << std::endl;
@@ -235,7 +224,10 @@ AbsFastTreeImpl(void)::run() {
 
             typename decltype(nj)::SplitCount splitcount = {0, 0, 0, 0, 0.0, 0.0};
 
-            if (gammaSearch) {
+            // Use the converged CAT topology and its per-edge ML lengths
+            // to initialize the joint mixture search. A fixed topology
+            // needs no intervening CAT search.
+            if (gammaSearch && !MLnniToDo) {
                 nj.refineGamma(int(MLnniToDo), splitcount);
                 nj.logTree("ML_Gamma", 0, aln.names, unique);
                 nj.branchlengthScale();
@@ -408,15 +400,13 @@ AbsFastTreeImpl(void)::run() {
                     }
                 }
 
-                /* Count bad splits and compute SH-like supports if desired */
-                if ((MLnniToDo > 0 && !options.fastest) || options.nBootstrap > 0) {
+                if (gammaSearch) {
+                    nj.refineGamma(int(MLnniToDo), splitcount);
+                    nj.logTree("ML_Gamma", 0, aln.names, unique);
+                } else if ((MLnniToDo > 0 && !options.fastest) || options.nBootstrap > 0) {
                     nj.testSplitsML(splitcount);
                 }
-
-                /* Compute gamma-based likelihood? */
-                if (options.gammaLogLk && options.nRateCats > 1) {
-                    nj.branchlengthScale();
-                }
+                if (options.gammaLogLk && options.nRateCats > 1) nj.branchlengthScale();
             } else {
                 /* Minimum evolution supports */
                 nj.testSplitsMinEvo(splitcount);
