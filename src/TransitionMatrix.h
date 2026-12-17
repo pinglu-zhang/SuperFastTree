@@ -79,6 +79,66 @@ namespace veryfasttree {
         // Operate on independent outputs in parallel, with the same four
         // reduction lanes and final pairings as ProfileReductions::reduce.
         static void rotate20(const numeric_t *v, const numeric_t mt[][MAXCODES], numeric_t *out) {
+#if defined(__AVX512F__)
+            if (Aligment == 64 && sizeof(numeric_t) == sizeof(double)) {
+                const auto *vd = reinterpret_cast<const double *>(v);
+                const auto *md = reinterpret_cast<const double (*)[MAXCODES]>(mt);
+                auto *od = reinterpret_cast<double *>(out);
+                const __m512d z8 = _mm512_setzero_pd();
+                const __m256d z4 = _mm256_setzero_pd();
+                auto lane8 = [&](int i, int col) {
+                    const __m512d lo = _mm512_add_pd(
+                        _mm512_mul_pd(_mm512_set1_pd(vd[i]), _mm512_loadu_pd(&md[i][col])),
+                        _mm512_mul_pd(_mm512_set1_pd(vd[i + 8]), _mm512_loadu_pd(&md[i + 8][col])));
+                    const __m512d hi = _mm512_add_pd(
+                        _mm512_mul_pd(_mm512_set1_pd(vd[i + 4]), _mm512_loadu_pd(&md[i + 4][col])),
+                        _mm512_mul_pd(_mm512_set1_pd(vd[i + 12]), _mm512_loadu_pd(&md[i + 12][col])));
+                    return _mm512_add_pd(_mm512_add_pd(z8, _mm512_add_pd(lo, hi)),
+                        _mm512_mul_pd(_mm512_set1_pd(vd[i + 16]), _mm512_loadu_pd(&md[i + 16][col])));
+                };
+                for (int col = 0; col < 16; col += 8) {
+                    const __m512d l02 = _mm512_add_pd(lane8(0, col), lane8(2, col));
+                    const __m512d l13 = _mm512_add_pd(lane8(1, col), lane8(3, col));
+                    _mm512_storeu_pd(od + col, _mm512_add_pd(l02, l13));
+                }
+                auto lane4 = [&](int i) {
+                    const __m256d lo = _mm256_add_pd(
+                        _mm256_mul_pd(_mm256_set1_pd(vd[i]), _mm256_loadu_pd(&md[i][16])),
+                        _mm256_mul_pd(_mm256_set1_pd(vd[i + 8]), _mm256_loadu_pd(&md[i + 8][16])));
+                    const __m256d hi = _mm256_add_pd(
+                        _mm256_mul_pd(_mm256_set1_pd(vd[i + 4]), _mm256_loadu_pd(&md[i + 4][16])),
+                        _mm256_mul_pd(_mm256_set1_pd(vd[i + 12]), _mm256_loadu_pd(&md[i + 12][16])));
+                    return _mm256_add_pd(_mm256_add_pd(z4, _mm256_add_pd(lo, hi)),
+                        _mm256_mul_pd(_mm256_set1_pd(vd[i + 16]), _mm256_loadu_pd(&md[i + 16][16])));
+                };
+                _mm256_storeu_pd(od + 16, _mm256_add_pd(_mm256_add_pd(lane4(0), lane4(2)),
+                                                        _mm256_add_pd(lane4(1), lane4(3))));
+                return;
+            }
+#endif
+#if defined(__AVX2__)
+            if (Aligment == 32 && sizeof(numeric_t) == sizeof(double)) {
+                const auto *vd = reinterpret_cast<const double *>(v);
+                const auto *md = reinterpret_cast<const double (*)[MAXCODES]>(mt);
+                auto *od = reinterpret_cast<double *>(out);
+                const __m256d z4 = _mm256_setzero_pd();
+                for (int col = 0; col < 20; col += 4) {
+                    auto lane4 = [&](int i) {
+                        const __m256d lo = _mm256_add_pd(
+                            _mm256_mul_pd(_mm256_set1_pd(vd[i]), _mm256_loadu_pd(&md[i][col])),
+                            _mm256_mul_pd(_mm256_set1_pd(vd[i + 8]), _mm256_loadu_pd(&md[i + 8][col])));
+                        const __m256d hi = _mm256_add_pd(
+                            _mm256_mul_pd(_mm256_set1_pd(vd[i + 4]), _mm256_loadu_pd(&md[i + 4][col])),
+                            _mm256_mul_pd(_mm256_set1_pd(vd[i + 12]), _mm256_loadu_pd(&md[i + 12][col])));
+                        return _mm256_add_pd(_mm256_add_pd(z4, _mm256_add_pd(lo, hi)),
+                            _mm256_mul_pd(_mm256_set1_pd(vd[i + 16]), _mm256_loadu_pd(&md[i + 16][col])));
+                    };
+                    _mm256_storeu_pd(od + col, _mm256_add_pd(_mm256_add_pd(lane4(0), lane4(2)),
+                                                             _mm256_add_pd(lane4(1), lane4(3))));
+                }
+                return;
+            }
+#endif
             #pragma omp simd
             for (int j = 0; j < 20; ++j) {
                 auto lane = [&](int i) {

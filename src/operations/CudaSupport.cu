@@ -49,15 +49,20 @@ struct CudaSupport::Storage {
     int64_t positions;
     int bootstraps;
     CudaStream stream;
-    PinnedBuffer<double> hostRows;
+    std::unique_ptr<PinnedBuffer<double>> hostRows;
     PinnedBuffer<int> hostVotes;
     DeviceBuffer<double> deviceRows, deviceCounts;
     DeviceBuffer<int> deviceVotes;
 
     Storage(const double *counts, int64_t n, int b, int capacity)
-            : positions(n), bootstraps(b), hostRows(capacity * (3 + 3 * n)), hostVotes(capacity),
-              deviceRows(hostRows.size()), deviceCounts(n * b), deviceVotes(capacity) {
-        stream.upload(deviceCounts.data(), counts, n * b);
+            : positions(n), bootstraps(b), hostVotes(capacity),
+              deviceRows(size_t(capacity) * (3 + 3 * n)), deviceCounts(size_t(n) * b), deviceVotes(capacity) {
+        stream.upload(deviceCounts.data(), counts, size_t(n) * b);
+    }
+
+    double *rows() {
+        if (!hostRows) hostRows.reset(new PinnedBuffer<double>(deviceRows.size()));
+        return hostRows->data();
     }
 };
 
@@ -67,12 +72,12 @@ CudaSupport::CudaSupport(const double *counts, int64_t positions, int bootstraps
 CudaSupport::~CudaSupport() = default;
 
 double *CudaSupport::rows() {
-    return buffers->hostRows.data();
+    return buffers->rows();
 }
 
 const int *CudaSupport::evaluate(int size) {
     Storage &s = *buffers;
-    s.stream.upload(s.deviceRows.data(), s.hostRows.data(), size * (3 + 3 * s.positions));
+    s.stream.upload(s.deviceRows.data(), s.rows(), size * (3 + 3 * s.positions));
     return evaluateDevice(size);
 }
 
@@ -120,7 +125,7 @@ struct CudaQuartets::Storage {
               overflow(elements(std::max(0, upCapacity - upLimit), 0, tree.sites)),
               categories(tree.sites),
               block{tree, n, accuracy, upCapacity, rates.data(), categories.data(), workspace.data(),
-                    false, upLimit, overflow.data(), scratchProfiles.data()} {}
+                    false, upLimit, overflow.data(), scratchProfiles.data(), 0} {}
 
     void submit(int count) {
         stream.upload(jobs.data(), host.data(), count);
@@ -174,14 +179,22 @@ void CudaQuartets::setRates(int n, const double *rate, const int64_t *ratecat) {
     cudaCheck(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
     const size_t cached = 20ULL * (n + sites) * sizeof(double);
     s.block.sharedProducts = cached <= size_t(limit);
-    s.shared = 40 * n * sizeof(double);
-    if (s.block.sharedProducts && cached > 48 * 1024) {
+    const size_t baseDoubles = s.block.sharedProducts
+        ? std::max<size_t>(40 * n, 20ULL * (n + sites))
+        : size_t(40 * n);
+    const size_t alignedDoubles = ((baseDoubles + 3) / 4) * 4;
+    const size_t withModel = alignedDoubles * sizeof(double) + sizeof(CudaModel);
+    const bool shareModel = s.block.sharedProducts
+        ? (withModel <= 32 * 1024 || (cached > 64 * 1024 && withModel <= size_t(limit)))
+        : (withModel <= 48 * 1024);
+    s.block.modelOffset = shareModel ? int(alignedDoubles) : 0;
+    s.shared = shareModel ? withModel : baseDoubles * sizeof(double);
+    if (s.shared > 48 * 1024) {
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeLengths, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::testCenter, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::optimizeNNI, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
         cudaCheck(cudaFuncSetAttribute(quartet::testSplits, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
     }
-    if (s.block.sharedProducts) s.shared = std::max(s.shared, size_t(cached));
     s.wait();
 }
 
@@ -199,7 +212,13 @@ void CudaQuartets::prepareUp(int count) {
     s.queued += count;
     s.stream.upload(s.jobs.data(), batch, count);
     const dim3 grid(count, (s.block.tree.sites + 127) / 128);
-    quartet::prepareUp<<<grid, 128, 40 * s.block.categories * sizeof(double), s.stream>>>(s.block, s.jobs.data());
+    const int aligned40 = ((40 * s.block.categories + 3) / 4) * 4;
+    const size_t upShared = aligned40 * sizeof(double) + sizeof(CudaModel);
+    const bool shareM = upShared <= 48 * 1024;
+    quartet::Block upBlock = s.block;
+    upBlock.modelOffset = shareM ? aligned40 : 0;
+    quartet::prepareUp<<<grid, 128, shareM ? upShared : 40 * s.block.categories * sizeof(double), s.stream>>>(
+        upBlock, s.jobs.data());
 }
 
 void CudaQuartets::wait() {
@@ -210,9 +229,14 @@ void CudaQuartets::scoreCherries(int count) {
     Storage &s = *buffers;
     s.submit(count);
     const int n = s.block.categories;
-    const size_t shared = (s.block.sharedProducts ? std::max(40 * n, 20 * n + s.block.tree.sites + 1)
-                                                   : 40 * n) * sizeof(double);
-    quartet::scoreCherries<<<count, 128, shared, s.stream>>>(s.block, s.jobs.data());
+    const int baseDoubles = s.block.sharedProducts ? std::max(40 * n, 20 * n + s.block.tree.sites + 1) : 40 * n;
+    const int alignedDoubles = ((baseDoubles + 3) / 4) * 4;
+    const size_t withModel = alignedDoubles * sizeof(double) + sizeof(CudaModel);
+    const bool shareM = withModel <= 48 * 1024;
+    quartet::Block cb = s.block;
+    cb.modelOffset = shareM ? alignedDoubles : 0;
+    quartet::scoreCherries<<<count, 128, shareM ? withModel : baseDoubles * sizeof(double), s.stream>>>(
+        cb, s.jobs.data());
     s.receive(count);
 }
 

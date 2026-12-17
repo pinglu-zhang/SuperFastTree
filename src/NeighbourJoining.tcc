@@ -255,8 +255,7 @@ NeighbourJoining(Options &options, std::ostream &log, ProgressReport &progressRe
                                                            counters(options.threads),
                                                            mlWorkers(options.threads),
                                                            nSeqs((int64_t) seqs.size()),
-                                                           nCodeSize(alignsz(options.nCodes,
-                                                                             op_t::ALIGNMENT / sizeof(numeric_t))),
+                                                           nCodeSize(alignsz(options.nCodes, 4)),
                                                            distanceMatrix(distanceMatrix),
                                                            transmat(transmat),
                                                            nCons(nConstraints),
@@ -974,6 +973,61 @@ AbsNeighbourJoining(void)::codeDistances(numeric_t *f, numeric_t *dist) {
     // Vectorize across codes, using the transpose of codeFreq to read contiguous
     // rows. For each code, keep the exact four-lane fold of ProfileReductions.
     if (options.nCodes == 20) {
+#if defined(__AVX512F__)
+        if (op_t::ALIGNMENT == 64 && sizeof(numeric_t) == sizeof(double)) {
+            const auto *fd = reinterpret_cast<const double *>(f);
+            const auto *rd = reinterpret_cast<const double (*)[MAXCODES]>(rot);
+            const auto *ed = reinterpret_cast<const double *>(eigen);
+            auto *dd = reinterpret_cast<double *>(dist);
+            auto term8 = [&](int j, int col) {
+                return _mm512_mul_pd(_mm512_mul_pd(_mm512_set1_pd(fd[j]), _mm512_loadu_pd(&rd[j][col])),
+                                     _mm512_set1_pd(ed[j]));
+            };
+            auto lane8 = [&](int j, int col) {
+                const __m512d lo = _mm512_add_pd(term8(j, col), term8(j + 8, col));
+                const __m512d hi = _mm512_add_pd(term8(j + 4, col), term8(j + 12, col));
+                return _mm512_add_pd(_mm512_add_pd(lo, hi), term8(j + 16, col));
+            };
+            for (int col = 0; col < 16; col += 8) {
+                _mm512_storeu_pd(dd + col, _mm512_add_pd(_mm512_add_pd(lane8(0, col), lane8(2, col)),
+                                                         _mm512_add_pd(lane8(1, col), lane8(3, col))));
+            }
+            auto term4 = [&](int j) {
+                return _mm256_mul_pd(_mm256_mul_pd(_mm256_set1_pd(fd[j]), _mm256_loadu_pd(&rd[j][16])),
+                                     _mm256_set1_pd(ed[j]));
+            };
+            auto lane4 = [&](int j) {
+                const __m256d lo = _mm256_add_pd(term4(j), term4(j + 8));
+                const __m256d hi = _mm256_add_pd(term4(j + 4), term4(j + 12));
+                return _mm256_add_pd(_mm256_add_pd(lo, hi), term4(j + 16));
+            };
+            _mm256_storeu_pd(dd + 16, _mm256_add_pd(_mm256_add_pd(lane4(0), lane4(2)),
+                                                    _mm256_add_pd(lane4(1), lane4(3))));
+            return;
+        }
+#endif
+#if defined(__AVX2__)
+        if (op_t::ALIGNMENT == 32 && sizeof(numeric_t) == sizeof(double)) {
+            const auto *fd = reinterpret_cast<const double *>(f);
+            const auto *rd = reinterpret_cast<const double (*)[MAXCODES]>(rot);
+            const auto *ed = reinterpret_cast<const double *>(eigen);
+            auto *dd = reinterpret_cast<double *>(dist);
+            for (int col = 0; col < 20; col += 4) {
+                auto term4 = [&](int j) {
+                    return _mm256_mul_pd(_mm256_mul_pd(_mm256_set1_pd(fd[j]), _mm256_loadu_pd(&rd[j][col])),
+                                         _mm256_set1_pd(ed[j]));
+                };
+                auto lane4 = [&](int j) {
+                    const __m256d lo = _mm256_add_pd(term4(j), term4(j + 8));
+                    const __m256d hi = _mm256_add_pd(term4(j + 4), term4(j + 12));
+                    return _mm256_add_pd(_mm256_add_pd(lo, hi), term4(j + 16));
+                };
+                _mm256_storeu_pd(dd + col, _mm256_add_pd(_mm256_add_pd(lane4(0), lane4(2)),
+                                                         _mm256_add_pd(lane4(1), lane4(3))));
+            }
+            return;
+        }
+#endif
         #pragma omp simd
         for (int k = 0; k < 20; ++k) {
             auto term = [&](int j) { return (f[j] * rot[j][k]) * eigen[j]; };
@@ -1070,22 +1124,91 @@ AbsNeighbourJoining(void)::updateOutProfile(Profile &out, Profile &old1, Profile
                 out.weights[i] = (numeric_t) 1e-20; /* always use the vector */
             }
 
-            for (int64_t k = 0; k < options.nCodes; k++) {
-                fOut[k] *= originalMult;
-            }
+#if defined(__AVX512F__)
+            if (op_t::ALIGNMENT == 64 && sizeof(numeric_t) == sizeof(double) && distanceMatrix && options.nCodes == 20) {
+                double *od = reinterpret_cast<double *>(fOut);
+                __m512d v0 = _mm512_mul_pd(_mm512_loadu_pd(od), _mm512_set1_pd(originalMult));
+                __m512d v1 = _mm512_mul_pd(_mm512_loadu_pd(od + 8), _mm512_set1_pd(originalMult));
+                __m256d v2 = _mm256_mul_pd(_mm256_loadu_pd(od + 16), _mm256_set1_pd(originalMult));
+                auto addVec = [&](double w, char code, numeric_t *vec) {
+                    const double *src = reinterpret_cast<const double *>(
+                        vec ? vec : distanceMatrix.codeFreq[int(code)]);
+                    v0 = _mm512_add_pd(v0, _mm512_mul_pd(_mm512_loadu_pd(src), _mm512_set1_pd(w)));
+                    v1 = _mm512_add_pd(v1, _mm512_mul_pd(_mm512_loadu_pd(src + 8), _mm512_set1_pd(w)));
+                    v2 = _mm256_add_pd(v2, _mm256_mul_pd(_mm256_loadu_pd(src + 16), _mm256_set1_pd(w)));
+                };
+                if (old1.weights[i] > 0) addVec(-old1.weights[i], old1.codes[i], fOld1);
+                if (old2.weights[i] > 0) addVec(-old2.weights[i], old2.codes[i], fOld2);
+                if (_new.weights[i] > 0) addVec(_new.weights[i], _new.codes[i], fNew);
+                const double *et = reinterpret_cast<const double *>(distanceMatrix.eigentot);
+                const __m512d p01 = _mm512_add_pd(_mm512_mul_pd(v0, _mm512_loadu_pd(et)),
+                                                  _mm512_mul_pd(v1, _mm512_loadu_pd(et + 8)));
+                __m256d lanes = _mm256_add_pd(_mm256_setzero_pd(),
+                    _mm256_add_pd(_mm512_castpd512_pd256(p01), _mm512_extractf64x4_pd(p01, 1)));
+                lanes = _mm256_add_pd(lanes, _mm256_mul_pd(v2, _mm256_loadu_pd(et + 16)));
+                const __m128d pair = _mm_add_pd(_mm256_castpd256_pd128(lanes), _mm256_extractf128_pd(lanes, 1));
+                const double total = _mm_cvtsd_f64(_mm_add_sd(pair, _mm_unpackhi_pd(pair, pair)));
+                if (total > options.fPostTotalTolerance) {
+                    const double inv = 1.0 / total;
+                    _mm512_storeu_pd(od, _mm512_mul_pd(v0, _mm512_set1_pd(inv)));
+                    _mm512_storeu_pd(od + 8, _mm512_mul_pd(v1, _mm512_set1_pd(inv)));
+                    _mm256_storeu_pd(od + 16, _mm256_mul_pd(v2, _mm256_set1_pd(inv)));
+                } else {
+                    std::copy_n(distanceMatrix.codeFreq[0], 20, fOut);
+                }
+            } else
+#endif
+#if defined(__AVX2__)
+            if (op_t::ALIGNMENT == 32 && sizeof(numeric_t) == sizeof(double) && distanceMatrix && options.nCodes == 20) {
+                double *od = reinterpret_cast<double *>(fOut);
+                __m256d v[5];
+                for (int b = 0; b < 5; ++b)
+                    v[b] = _mm256_mul_pd(_mm256_loadu_pd(od + 4 * b), _mm256_set1_pd(originalMult));
+                auto addVec = [&](double w, char code, numeric_t *vec) {
+                    const double *src = reinterpret_cast<const double *>(
+                        vec ? vec : distanceMatrix.codeFreq[int(code)]);
+                    const __m256d vw = _mm256_set1_pd(w);
+                    for (int b = 0; b < 5; ++b)
+                        v[b] = _mm256_add_pd(v[b], _mm256_mul_pd(_mm256_loadu_pd(src + 4 * b), vw));
+                };
+                if (old1.weights[i] > 0) addVec(-old1.weights[i], old1.codes[i], fOld1);
+                if (old2.weights[i] > 0) addVec(-old2.weights[i], old2.codes[i], fOld2);
+                if (_new.weights[i] > 0) addVec(_new.weights[i], _new.codes[i], fNew);
+                const double *et = reinterpret_cast<const double *>(distanceMatrix.eigentot);
+                const __m256d a02 = _mm256_add_pd(_mm256_mul_pd(v[0], _mm256_loadu_pd(et)),
+                                                  _mm256_mul_pd(v[2], _mm256_loadu_pd(et + 8)));
+                const __m256d a13 = _mm256_add_pd(_mm256_mul_pd(v[1], _mm256_loadu_pd(et + 4)),
+                                                  _mm256_mul_pd(v[3], _mm256_loadu_pd(et + 12)));
+                __m256d lanes = _mm256_add_pd(_mm256_setzero_pd(), _mm256_add_pd(a02, a13));
+                lanes = _mm256_add_pd(lanes, _mm256_mul_pd(v[4], _mm256_loadu_pd(et + 16)));
+                const __m128d pair = _mm_add_pd(_mm256_castpd256_pd128(lanes), _mm256_extractf128_pd(lanes, 1));
+                const double total = _mm_cvtsd_f64(_mm_add_sd(pair, _mm_unpackhi_pd(pair, pair)));
+                if (total > options.fPostTotalTolerance) {
+                    const __m256d inv = _mm256_set1_pd(1.0 / total);
+                    for (int b = 0; b < 5; ++b) _mm256_storeu_pd(od + 4 * b, _mm256_mul_pd(v[b], inv));
+                } else {
+                    std::copy_n(distanceMatrix.codeFreq[0], 20, fOut);
+                }
+            } else
+#endif
+            {
+                for (int64_t k = 0; k < options.nCodes; k++) {
+                    fOut[k] *= originalMult;
+                }
 
-            if (old1.weights[i] > 0) {
-                addToFreq(fOut, -old1.weights[i], old1.codes[i], fOld1);
-            }
-            if (old2.weights[i] > 0) {
-                addToFreq(fOut, -old2.weights[i], old2.codes[i], fOld2);
-            }
-            if (_new.weights[i] > 0) {
-                addToFreq(fOut, _new.weights[i], _new.codes[i], fNew);
-            }
+                if (old1.weights[i] > 0) {
+                    addToFreq(fOut, -old1.weights[i], old1.codes[i], fOld1);
+                }
+                if (old2.weights[i] > 0) {
+                    addToFreq(fOut, -old2.weights[i], old2.codes[i], fOld2);
+                }
+                if (_new.weights[i] > 0) {
+                    addToFreq(fOut, _new.weights[i], _new.codes[i], fNew);
+                }
 
-            /* And renormalize */
-            normalizeFreq(fOut);
+                /* And renormalize */
+                normalizeFreq(fOut);
+            }
 
             if (options.verbose > 2 && i < 3) {
                 log << strformat("Updated out-profile position %" PRId64 " weight %f (mult %f)",
@@ -1254,8 +1377,12 @@ AbsNeighbourJoining(double)::SHSupport(const double *bootCounts, const double lo
     if (delta <= 0.0) {
         return 0.0;
     }
-    for (int64_t i = 0; i < 3 * nPos; ++i) {
-        site_likelihoods[i] = deterministic_log(site_likelihoods[i]);
+    if (op_t::ALIGNMENT >= 32) {
+        deterministic_log_batch(site_likelihoods, site_likelihoods, 3 * nPos);
+    } else {
+        for (int64_t i = 0; i < 3 * nPos; ++i) {
+            site_likelihoods[i] = deterministic_log(site_likelihoods[i]);
+        }
     }
 
     // Keep one tile of independent replicates in registers. Each lane visits
@@ -2409,8 +2536,9 @@ AbsNeighbourJoining(void)::fillEigenRates(double length, numeric_t *expeigenRate
         }
         numeric_t *row = expeigenRates + iRate * nCodeSize;
         if (options.fastexp == 0 && sizeof(numeric_t) == sizeof(double)) {
-            if (options.nCodes == 20 && op_t::ALIGNMENT == 64) {
-                deterministic_exp20(relLen, transmat.eigenval, row);
+            if (options.nCodes == 20 && op_t::ALIGNMENT >= 32) {
+                deterministic_exp20(relLen, reinterpret_cast<const double *>(transmat.eigenval),
+                                    reinterpret_cast<double *>(row));
             } else {
                 for (int j = 0; j < options.nCodes; ++j)
                     row[j] = deterministic_exp(relLen * transmat.eigenval[j]);
@@ -2449,6 +2577,84 @@ AbsNeighbourJoining(inline void)::averageSite20(numeric_t *f, const Profile &x, 
                                               int64_t jx, int64_t jy, double a, double b,
                                               DistanceMatrix<Precision, op_t::ALIGNMENT> &dmat) {
     const int cx = x.codes[i], cy = y.codes[i];
+#if defined(__AVX512F__)
+    if (op_t::ALIGNMENT == 64 && sizeof(numeric_t) == sizeof(double)) {
+        __m512d m0, m1;
+        __m256d m2;
+        if (x.weights[i] <= 0) {
+            const auto *fy = reinterpret_cast<const double *>(y.vectors + nCodeSize * jy);
+            m0 = _mm512_mul_pd(_mm512_loadu_pd(fy), _mm512_set1_pd(b));
+            m1 = _mm512_mul_pd(_mm512_loadu_pd(fy + 8), _mm512_set1_pd(b));
+            m2 = _mm256_mul_pd(_mm256_loadu_pd(fy + 16), _mm256_set1_pd(b));
+        } else {
+            const auto *fx = reinterpret_cast<const double *>(cx == NOCODE ? x.vectors + nCodeSize * jx : dmat.codeFreq[cx]);
+            m0 = _mm512_mul_pd(_mm512_loadu_pd(fx), _mm512_set1_pd(a));
+            m1 = _mm512_mul_pd(_mm512_loadu_pd(fx + 8), _mm512_set1_pd(a));
+            m2 = _mm256_mul_pd(_mm256_loadu_pd(fx + 16), _mm256_set1_pd(a));
+            if (y.weights[i] > 0) {
+                const auto *fy = reinterpret_cast<const double *>(cy == NOCODE ? y.vectors + nCodeSize * jy : dmat.codeFreq[cy]);
+                m0 = _mm512_add_pd(m0, _mm512_mul_pd(_mm512_loadu_pd(fy), _mm512_set1_pd(b)));
+                m1 = _mm512_add_pd(m1, _mm512_mul_pd(_mm512_loadu_pd(fy + 8), _mm512_set1_pd(b)));
+                m2 = _mm256_add_pd(m2, _mm256_mul_pd(_mm256_loadu_pd(fy + 16), _mm256_set1_pd(b)));
+            }
+        }
+        const auto *et = reinterpret_cast<const double *>(dmat.eigentot);
+        const __m512d p01 = _mm512_add_pd(_mm512_mul_pd(m0, _mm512_loadu_pd(et)),
+                                          _mm512_mul_pd(m1, _mm512_loadu_pd(et + 8)));
+        __m256d lanes = _mm256_add_pd(_mm256_setzero_pd(),
+            _mm256_add_pd(_mm512_castpd512_pd256(p01), _mm512_extractf64x4_pd(p01, 1)));
+        lanes = _mm256_add_pd(lanes, _mm256_mul_pd(m2, _mm256_loadu_pd(et + 16)));
+        const __m128d pair = _mm_add_pd(_mm256_castpd256_pd128(lanes), _mm256_extractf128_pd(lanes, 1));
+        const double total = _mm_cvtsd_f64(_mm_add_sd(pair, _mm_unpackhi_pd(pair, pair)));
+        if (total > options.fPostTotalTolerance) {
+            const double inv = 1.0 / total;
+            auto *od = reinterpret_cast<double *>(f);
+            _mm512_storeu_pd(od, _mm512_mul_pd(m0, _mm512_set1_pd(inv)));
+            _mm512_storeu_pd(od + 8, _mm512_mul_pd(m1, _mm512_set1_pd(inv)));
+            _mm256_storeu_pd(od + 16, _mm256_mul_pd(m2, _mm256_set1_pd(inv)));
+        } else {
+            std::copy_n(dmat.codeFreq[0], 20, f);
+        }
+        return;
+    }
+#endif
+#if defined(__AVX2__)
+    if (op_t::ALIGNMENT == 32 && sizeof(numeric_t) == sizeof(double)) {
+        __m256d m[5];
+        if (x.weights[i] <= 0) {
+            const auto *fy = reinterpret_cast<const double *>(y.vectors + nCodeSize * jy);
+            const __m256d vb = _mm256_set1_pd(b);
+            for (int k = 0; k < 5; ++k) m[k] = _mm256_mul_pd(_mm256_loadu_pd(fy + 4 * k), vb);
+        } else {
+            const auto *fx = reinterpret_cast<const double *>(cx == NOCODE ? x.vectors + nCodeSize * jx : dmat.codeFreq[cx]);
+            const __m256d va = _mm256_set1_pd(a);
+            for (int k = 0; k < 5; ++k) m[k] = _mm256_mul_pd(_mm256_loadu_pd(fx + 4 * k), va);
+            if (y.weights[i] > 0) {
+                const auto *fy = reinterpret_cast<const double *>(cy == NOCODE ? y.vectors + nCodeSize * jy : dmat.codeFreq[cy]);
+                const __m256d vb = _mm256_set1_pd(b);
+                for (int k = 0; k < 5; ++k)
+                    m[k] = _mm256_add_pd(m[k], _mm256_mul_pd(_mm256_loadu_pd(fy + 4 * k), vb));
+            }
+        }
+        const auto *et = reinterpret_cast<const double *>(dmat.eigentot);
+        const __m256d a02 = _mm256_add_pd(_mm256_mul_pd(m[0], _mm256_loadu_pd(et)),
+                                          _mm256_mul_pd(m[2], _mm256_loadu_pd(et + 8)));
+        const __m256d a13 = _mm256_add_pd(_mm256_mul_pd(m[1], _mm256_loadu_pd(et + 4)),
+                                          _mm256_mul_pd(m[3], _mm256_loadu_pd(et + 12)));
+        __m256d lanes = _mm256_add_pd(_mm256_setzero_pd(), _mm256_add_pd(a02, a13));
+        lanes = _mm256_add_pd(lanes, _mm256_mul_pd(m[4], _mm256_loadu_pd(et + 16)));
+        const __m128d pair = _mm_add_pd(_mm256_castpd256_pd128(lanes), _mm256_extractf128_pd(lanes, 1));
+        const double total = _mm_cvtsd_f64(_mm_add_sd(pair, _mm_unpackhi_pd(pair, pair)));
+        if (total > options.fPostTotalTolerance) {
+            const __m256d inv = _mm256_set1_pd(1.0 / total);
+            auto *od = reinterpret_cast<double *>(f);
+            for (int k = 0; k < 5; ++k) _mm256_storeu_pd(od + 4 * k, _mm256_mul_pd(m[k], inv));
+        } else {
+            std::copy_n(dmat.codeFreq[0], 20, f);
+        }
+        return;
+    }
+#endif
     // Keep the two weighted inputs and their dot product local.
     // Write each output vector only after normalization.
     alignas(op_t::ALIGNMENT) numeric_t mixed[20];
@@ -2523,7 +2729,7 @@ AbsNeighbourJoining(void)::averageProfile(Profile &out, Profile &profile1, Profi
             }
         };
         if (out.nVectors >= 1024 && options.threads > 1 && !omp_get_level()) {
-            #pragma omp parallel num_threads(std::min(16, options.threads))
+            #pragma omp parallel
             {
                 const int tid = omp_get_thread_num(), team = omp_get_num_threads();
                 fill(nPos * tid / team, nPos * (tid + 1) / team);
@@ -3319,7 +3525,7 @@ AbsNeighbourJoining(void)::fastNJ() {
         tophits = make_unique2<TopHits>(options, maxnodes, m);
 #if USE_CUDA
         if (options.extension == "CUDA" && options.doublePrecision && options.nCodes == 20 &&
-            distanceMatrix && !options.diskComputing && !options.fastest) {
+            nSeqs >= 200 && distanceMatrix && !options.diskComputing && !options.fastest) {
             std::vector<const char *> leaves(nSeqs);
             for (int i = 0; i < nSeqs; ++i) leaves[i] = profiles[i].codes;
             gpu.reset(new CudaJoining(nSeqs, nPos, m, cudaDistanceMatrix(), leaves));
@@ -3974,10 +4180,10 @@ AbsNeighbourJoining(inline void)::traverseRecomputeProfiles(int64_t node,
 }
 
 AbsNeighbourJoining(void)::recomputeProfiles(DistanceMatrix <Precision, op_t::ALIGNMENT> &dmat) {
-    if (options.threadsLevel > 0) { //level-1
+    if (options.threadsLevel > 0 && options.verbose <= 1 && !parallelSites()) { //level-1
         auto traverse = parallelTraverse();
 
-        #pragma omp parallel if(options.verbose <= 1)
+        #pragma omp parallel
         {
             for (auto &level: traverse) {
                 #pragma omp for schedule(static, 1)
@@ -4031,7 +4237,7 @@ AbsNeighbourJoining(void)::recomputeMLProfiles() {
 }
 
 AbsNeighbourJoining(void)::recomputeMLProfiles(TreeLikelihoodWork &work) {
-    if (options.threadsLevel == 0 || options.threads == 1 || options.verbose > 1) {
+    if (options.threadsLevel == 0 || options.threads == 1 || options.verbose > 1 || parallelSites()) {
         for (int64_t node : work.nodes) {
             traverseRecomputeMLProfiles(node);
         }
@@ -4141,6 +4347,14 @@ AbsNeighbourJoining(void)::scanDistance(int64_t nActive, Besthit &hit, const Sca
             total += weight;
             sum += weight * s.scores[std::min(c, MAXCODES - 1)];
         }
+    } else if (p.nVectors == 0) {
+        for (const auto &s : scan.sites) {
+            const numeric_t w = p.weights[s.pos];
+            if (w <= 0) continue;
+            const double weight = s.weight * w;
+            total += weight;
+            sum += weight * s.scores[int(p.codes[s.pos])];
+        }
     } else if (p.nVectors == nPos) {
         // Dense partners need no packed-offset walk, including on sparse rows.
         for (const auto &s : scan.sites) {
@@ -4189,10 +4403,11 @@ AbsNeighbourJoining(void)::scanDistance(int64_t nActive, Besthit &hit, const Sca
 // Each mixed target has its own packed cursor, including at skipped sites.
 AbsNeighbourJoining(void)::scanFour(int64_t nActive, Besthit *const hits[4], const ScanRow &scan) {
     Profile *p[4];
-    bool leaves = true, dense = true;
+    bool leaves = true, coded = true, dense = true;
     for (int k = 0; k < 4; ++k) {
         p[k] = &profiles[hits[k]->j];
         leaves &= hits[k]->j < nSeqs;
+        coded &= p[k]->nVectors == 0;
         dense &= p[k]->nVectors == nPos;
     }
     double sum[4] = {}, total[4] = {};
@@ -4204,6 +4419,17 @@ AbsNeighbourJoining(void)::scanFour(int64_t nActive, Besthit *const hits[4], con
                 const double w = double(s.weight) * (c != NOCODE);
                 total[k] += w;
                 sum[k] += w * s.scores[std::min(c, MAXCODES - 1)];
+            }
+        }
+    } else if (coded) {
+        for (const auto &s : scan.sites) {
+            #pragma GCC unroll 4
+            for (int k = 0; k < 4; ++k) {
+                const numeric_t w = p[k]->weights[s.pos];
+                if (w <= 0) continue;
+                const double weight = s.weight * w;
+                total[k] += weight;
+                sum[k] += weight * s.scores[int(p[k]->codes[s.pos])];
             }
         }
     } else if (dense) {
@@ -4261,36 +4487,47 @@ AbsNeighbourJoining(void)::setBestHit(int64_t node, int64_t nActive, Besthit &be
     #pragma omp parallel num_threads(std::min(16, options.threads))
     {
         Besthit best = empty;
-        Besthit tmp;
-        Besthit *group[4];
-        int used = 0;
+        Besthit localBuf[3][4];
+        Besthit *groups[3][4];
+        int used[3] = {};
         auto consider = [&](const Besthit &candidate) {
             if (candidate.j != node && CompareHitsByCriterion()(candidate, best)) best = candidate;
         };
         #pragma omp for schedule(static) nowait
         for (int64_t j = 0; j < maxnode; j++) {
-            Besthit &sv = allhits != nullptr ? allhits[j] : tmp;
             if (parent[j] >= 0) {
-                sv = empty;
-                sv.i = -1;
+                if (allhits != nullptr) {
+                    allhits[j] = empty;
+                    allhits[j].i = -1;
+                }
                 continue;
             }
-            sv.i = node;
-            sv.j = j;
-            if (allhits && !scan.sites.empty()) {
-                group[used++] = &sv;
-                if (used < 4) continue;
-                scanFour(nActive, group, scan);
-                for (auto *hit : group) consider(*hit);
-                used = 0;
+            if (!scan.sites.empty()) {
+                const int bucket = j < nSeqs ? 0 : (profiles[j].nVectors == 0 ? 1 : 2);
+                const int slot = used[bucket]++;
+                Besthit &sv = allhits != nullptr ? allhits[j] : localBuf[bucket][slot];
+                sv.i = node;
+                sv.j = j;
+                groups[bucket][slot] = &sv;
+                if (used[bucket] == 4) {
+                    scanFour(nActive, groups[bucket], scan);
+                    for (int k = 0; k < 4; ++k) consider(*groups[bucket][k]);
+                    used[bucket] = 0;
+                }
             } else {
+                Besthit tmp;
+                Besthit &sv = allhits != nullptr ? allhits[j] : tmp;
+                sv.i = node;
+                sv.j = j;
                 scanDistance(nActive, sv, scan);
                 consider(sv);
             }
         }
-        for (int k = 0; k < used; ++k) {
-            scanDistance(nActive, *group[k], scan);
-            consider(*group[k]);
+        for (int b = 0; b < 3; ++b) {
+            for (int k = 0; k < used[b]; ++k) {
+                scanDistance(nActive, *groups[b][k], scan);
+                consider(*groups[b][k]);
+            }
         }
 
         #pragma omp critical
@@ -4956,7 +5193,7 @@ AbsNeighbourJoining(void)::getBestFromTopHits(int64_t iNode, int64_t nActive, To
     setOutDistance(iNode, nActive);
     auto &candidates = tophits.candidates;
     candidates.clear();
-    int64_t updates = 0, expired = 0;
+    int64_t updates = 0, distUpdates = 0, expired = 0;
     const int64_t staleLimit = nActive + (int64_t) (nActive * options.staleOutLimit);
     for (Hit &hit : l.hits) {
         Besthit bh;
@@ -4965,8 +5202,10 @@ AbsNeighbourJoining(void)::getBestFromTopHits(int64_t iNode, int64_t nActive, To
             tophits.seen[bh.j] = true;
             candidates.push_back(bh);
             const bool stale = nOutDistActive[bh.j] > staleLimit;
+            const bool needDist = bh.dist == (numeric_t) -1e20;
             expired += stale;
-            updates += bh.dist == (numeric_t) -1e20 || stale;
+            distUpdates += needDist;
+            updates += needDist || stale;
         }
     }
     // Only changed ancestors and stale partners need a full scan of the alignment.
@@ -4975,19 +5214,49 @@ AbsNeighbourJoining(void)::getBestFromTopHits(int64_t iNode, int64_t nActive, To
     if (!gpu || updates < 12 || !batchCandidates(candidates, nActive, true))
 #endif
     {
-        auto score = [&](Besthit &bh) {
-            if (bh.dist == (numeric_t) -1e20) setDistCriterion(nActive, bh);
-            else setCriterion(nActive, bh);
-        };
+        ScanRow scan;
+        prepareScan(iNode, distUpdates, scan);
         prepareOutDistances(expired);
+        auto scoreRange = [&](int64_t begin, int64_t end) {
+            if (!scan.sites.empty()) {
+                Besthit *groups[3][4];
+                int used[3] = {};
+                for (int64_t k = begin; k < end; ++k) {
+                    Besthit &bh = candidates[k];
+                    if (bh.dist == (numeric_t) -1e20) {
+                        const int bucket = bh.j < nSeqs ? 0 : (profiles[bh.j].nVectors == 0 ? 1 : 2);
+                        groups[bucket][used[bucket]++] = &bh;
+                        if (used[bucket] == 4) {
+                            scanFour(nActive, groups[bucket], scan);
+                            used[bucket] = 0;
+                        }
+                    } else {
+                        setCriterion(nActive, bh);
+                    }
+                }
+                for (int b = 0; b < 3; ++b)
+                    for (int k = 0; k < used[b]; ++k)
+                        scanDistance(nActive, *groups[b][k], scan);
+            } else {
+                for (int64_t k = begin; k < end; ++k) {
+                    Besthit &bh = candidates[k];
+                    if (bh.dist == (numeric_t) -1e20) setDistCriterion(nActive, bh);
+                    else setCriterion(nActive, bh);
+                }
+            }
+        };
         // Use the same team across consecutive joins. Varying its size can
         // repeatedly retire and recreate workers between short scoring loops.
         const int workers = std::min(options.threads, 16);
         if (workers < 2 || updates * nPos < 16384) {
-            for (auto &bh : candidates) score(bh);
+            scoreRange(0, (int64_t) candidates.size());
         } else {
-            #pragma omp parallel for schedule(static) num_threads(workers)
-            for (int64_t k = 0; k < (int64_t) candidates.size(); k++) score(candidates[k]);
+            #pragma omp parallel num_threads(workers)
+            {
+                const int tid = omp_get_thread_num(), team = omp_get_num_threads();
+                const int64_t n = (int64_t) candidates.size();
+                scoreRange(n * tid / team, n * (tid + 1) / team);
+            }
         }
     }
 
@@ -5603,25 +5872,39 @@ AbsNeighbourJoining(void)::scoreBestHits(int64_t nActive, std::vector<Besthit> &
     }
     const int workers = std::min(options.threads, 16);
     const bool parallel = workers > 1 && out.size() * nPos >= 16384 && !omp_get_level();
-    if (!scan.sites.empty()) {
-        const int64_t groups = out.size() / 4;
-        #pragma omp parallel for schedule(static) num_threads(workers) if(parallel)
-        for (int64_t i = 0; i < groups; ++i) {
-            Besthit *group[4];
-            bool all = true;
-            for (int k = 0; k < 4; ++k) {
-                group[k] = &out[4 * i + k];
-                all &= group[k]->dist < 0;
+    auto scoreSlice = [&](int64_t begin, int64_t end) {
+        if (!scan.sites.empty()) {
+            Besthit *groups[3][4];
+            int used[3] = {};
+            for (int64_t i = begin; i < end; ++i) {
+                Besthit &hit = out[i];
+                if (hit.dist < 0.0) {
+                    const int bucket = hit.j < nSeqs ? 0 : (profiles[hit.j].nVectors == 0 ? 1 : 2);
+                    groups[bucket][used[bucket]++] = &hit;
+                    if (used[bucket] == 4) {
+                        scanFour(nActive, groups[bucket], scan);
+                        used[bucket] = 0;
+                    }
+                } else {
+                    setCriterion(nActive, hit);
+                }
             }
-            if (all) scanFour(nActive, group, scan);
-            else for (auto *h : group) score(*h);
+            for (int b = 0; b < 3; ++b)
+                for (int k = 0; k < used[b]; ++k)
+                    scanDistance(nActive, *groups[b][k], scan);
+        } else {
+            for (int64_t i = begin; i < end; ++i) score(out[i]);
         }
-        for (size_t i = groups * 4; i < out.size(); ++i) score(out[i]);
-    } else if (parallel) {
-        #pragma omp parallel for schedule(static) num_threads(workers)
-        for (int64_t i = 0; i < (int64_t) out.size(); ++i) score(out[i]);
+    };
+    if (parallel) {
+        #pragma omp parallel num_threads(workers)
+        {
+            const int tid = omp_get_thread_num(), team = omp_get_num_threads();
+            const int64_t n = (int64_t) out.size();
+            scoreSlice(n * tid / team, n * (tid + 1) / team);
+        }
     } else {
-        for (auto &hit : out) score(hit);
+        scoreSlice(0, (int64_t) out.size());
     }
 }
 
@@ -5717,7 +6000,8 @@ MLQuartetNNI(Profile *profiles4[4], double criteria[3], numeric_t len[5], bool b
             criteria[ADvsBC] = MLQuartetOptimize(*profiles4[0], *profiles4[3], *profiles4[2], *profiles4[1],
                                                  lenADvsBC, nullptr, nullptr) - penalty[ADvsBC];
         };
-        if (bConsiderAC && bConsiderAD && !omp_in_parallel() && options.threads > 1 && options.verbose <= 1) {
+        if (bConsiderAC && bConsiderAD && !omp_in_parallel() && !parallelSites() &&
+            options.threads > 1 && options.verbose <= 1) {
             #pragma omp parallel sections num_threads(2)
             {
                 #pragma omp section
@@ -5986,6 +6270,29 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &
                         continue;
                     }
 #endif
+#ifdef __AVX2__
+                    if (op_t::ALIGNMENT == 32 && end - begin == 8) {
+                        const __m256d low = _mm256_set1_pd(Constants::LkUnderflow);
+                        const __m256d scale = _mm256_set1_pd(Constants::LkUnderflowInv);
+                        const __m256d adjust = _mm256_set1_pd(Constants::LogLkUnderflow);
+                        for (int64_t sub = begin; sub < end; sub += 4) {
+                            __m256d x = _mm256_loadu_pd(product.data() + sub);
+                            __m256d logx = _mm256_loadu_pd(site_loglk + sub);
+                            for (int64_t j = 0; j < size; ++j) {
+                                x = _mm256_mul_pd(x, _mm256_loadu_pd(rows.data() + j * nPos + sub));
+                                for (;;) {
+                                    const __m256d cmp = _mm256_cmp_pd(x, low, _CMP_LT_OQ);
+                                    if (!_mm256_movemask_pd(cmp)) break;
+                                    x = _mm256_blendv_pd(x, _mm256_mul_pd(x, scale), cmp);
+                                    logx = _mm256_blendv_pd(logx, _mm256_sub_pd(logx, adjust), cmp);
+                                }
+                            }
+                            _mm256_storeu_pd(product.data() + sub, x);
+                            _mm256_storeu_pd(site_loglk + sub, logx);
+                        }
+                        continue;
+                    }
+#endif
                     for (int64_t j = 0; j < size; ++j) {
                         const double *row = rows.data() + j * nPos;
                         for (int64_t i = begin; i < end; ++i) {
@@ -6019,8 +6326,25 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &
         }
     }
     if (site_loglk) {
-        for (int64_t i = 0; i < nPos; ++i) {
-            site_loglk[i] += deterministic_log(product[i]);
+        if (parallel && nPos >= 4096) {
+            #pragma omp parallel
+            {
+                const int tid = omp_get_thread_num(), tm = omp_get_num_threads();
+                const int64_t b = nPos * tid / tm, e = nPos * (tid + 1) / tm;
+                if (op_t::ALIGNMENT >= 32) {
+                    deterministic_log_batch(product.data() + b, product.data() + b, e - b);
+                    for (int64_t i = b; i < e; ++i) site_loglk[i] += product[i];
+                } else {
+                    for (int64_t i = b; i < e; ++i) site_loglk[i] += deterministic_log(product[i]);
+                }
+            }
+        } else if (op_t::ALIGNMENT >= 32) {
+            deterministic_log_batch(product.data(), product.data(), nPos);
+            for (int64_t i = 0; i < nPos; ++i) site_loglk[i] += product[i];
+        } else {
+            for (int64_t i = 0; i < nPos; ++i) {
+                site_loglk[i] += deterministic_log(product[i]);
+            }
         }
     }
 
@@ -6069,27 +6393,79 @@ AbsNeighbourJoining(double)::treeLogLk(double site_loglk[], TreeLikelihoodWork &
 }
 
 AbsNeighbourJoining(double)::gammaLogLk(Siteratelk &s, double gamma_loglk_sites[]) {
+    const int64_t nRates = (int64_t) rates.rates.size();
     std::vector<double> dRate(options.nRateCats);
     for (int64_t iRate = 0; iRate < (int64_t) dRate.size(); iRate++) {
         /* The probability density for each rate is approximated by the total
            density between the midpoints */
         double pMin = iRate == 0 ? 0.0 : pGamma(s.mult * (s.rates[iRate - 1] + s.rates[iRate]) / 2.0, s.alpha);
-        double pMax = iRate == (int64_t) (rates.rates.size() - 1) ? 1.0 :
+        double pMax = iRate == (nRates - 1) ? 1.0 :
                       pGamma(s.mult * (s.rates[iRate] + s.rates[iRate + 1]) / 2.0, s.alpha);
         dRate[iRate] = pMax - pMin;
+    }
+
+    if (s.exp_rel != nullptr && s.unique_out != nullptr && s.n_unique > 0) {
+        const int64_t nUnique = s.n_unique;
+        const double *dRatePtr = dRate.data();
+        auto evalRange = [&](int64_t begin, int64_t end) {
+            for (int64_t u = begin; u < end; ++u) {
+                const double *row = s.exp_rel + u * nRates;
+                double rellk = 0.0;
+                for (int64_t r = 0; r < nRates; ++r) {
+                    rellk += row[r] * dRatePtr[r];
+                }
+                s.unique_out[u] = rellk;
+            }
+            if (op_t::ALIGNMENT >= 32) {
+                deterministic_log_batch(s.unique_out + begin, s.unique_out + begin, end - begin);
+            } else {
+                for (int64_t u = begin; u < end; ++u) {
+                    s.unique_out[u] = deterministic_log(s.unique_out[u]);
+                }
+            }
+            for (int64_t u = begin; u < end; ++u) {
+                s.unique_out[u] += s.max_loglk[u];
+            }
+        };
+        if (options.threads > 1 && nUnique * nRates >= 16384 && !omp_in_parallel()) {
+            #pragma omp parallel
+            {
+                const int tid = omp_get_thread_num(), tm = omp_get_num_threads();
+                evalRange(nUnique * tid / tm, nUnique * (tid + 1) / tm);
+            }
+        } else {
+            evalRange(0, nUnique);
+        }
+        const bool compact = (nUnique != nPos && columns && columns->repeated());
+        double loglk = 0.0;
+        if (compact) {
+            const int *colId = columns->id.data();
+            for (int64_t iPos = 0; iPos < nPos; ++iPos) {
+                const double v = s.unique_out[colId[iPos]];
+                loglk += v;
+                if (gamma_loglk_sites != nullptr) gamma_loglk_sites[iPos] = v;
+            }
+        } else {
+            for (int64_t iPos = 0; iPos < nPos; ++iPos) {
+                const double v = s.unique_out[iPos];
+                loglk += v;
+                if (gamma_loglk_sites != nullptr) gamma_loglk_sites[iPos] = v;
+            }
+        }
+        return loglk;
     }
 
     double loglk = 0.0;
     for (int64_t iPos = 0; iPos < nPos; iPos++) {
         /* Prevent underflow on large trees by comparing to maximum loglk */
         double maxloglk = -1e20;
-        for (int64_t iRate = 0; iRate < (int64_t) rates.rates.size(); iRate++) {
+        for (int64_t iRate = 0; iRate < nRates; iRate++) {
             double site_loglk = s.site_loglk[nPos * iRate + iPos];
             if (site_loglk > maxloglk)
                 maxloglk = site_loglk;
         }
         double rellk = 0; /* likelihood scaled by exp(maxloglk) */
-        for (int64_t iRate = 0; iRate < (int64_t) rates.rates.size(); iRate++) {
+        for (int64_t iRate = 0; iRate < nRates; iRate++) {
             double lk = deterministic_exp(s.site_loglk[nPos * iRate + iPos] - maxloglk);
             rellk += lk * dRate[iRate];
         }
@@ -6105,7 +6481,36 @@ AbsNeighbourJoining(double)::gammaLogLk(Siteratelk &s, double gamma_loglk_sites[
 AbsNeighbourJoining(double)::
 rescaleGammaLogLk(std::vector<numeric_t, typename op_t::Allocator> &rates, std::vector<double> &site_loglk) {
     PhaseTimer timer(timing.gamma);
-    Siteratelk s = { /*mult*/1.0, /*alpha*/1.0, rates.data(), site_loglk.data()};
+    Siteratelk s = { /*mult*/1.0, /*alpha*/1.0, rates.data(), site_loglk.data(), nullptr, nullptr, nullptr, 0};
+    const int64_t nRates = (int64_t) this->rates.rates.size();
+    const bool compact = (columns && columns->repeated());
+    const int64_t nUnique = compact ? (int64_t) columns->first.size() : nPos;
+    std::vector<double> maxLogLk, expRel, uniqueOut;
+    if (nPos > 0 && nRates > 0) {
+        maxLogLk.resize(nUnique);
+        expRel.resize(nUnique * nRates);
+        uniqueOut.resize(nUnique);
+        const int *firstPos = compact ? columns->first.data() : nullptr;
+        const double *src = site_loglk.data();
+        #pragma omp parallel for schedule(static) if(options.threads > 1 && nUnique * nRates >= 8192 && !omp_in_parallel())
+        for (int64_t u = 0; u < nUnique; ++u) {
+            const int64_t iPos = compact ? firstPos[u] : u;
+            double mx = -1e20;
+            for (int64_t r = 0; r < nRates; ++r) {
+                const double val = src[nPos * r + iPos];
+                if (val > mx) mx = val;
+            }
+            maxLogLk[u] = mx;
+            double *dst = expRel.data() + u * nRates;
+            for (int64_t r = 0; r < nRates; ++r) {
+                dst[r] = deterministic_exp(src[nPos * r + iPos] - mx);
+            }
+        }
+        s.max_loglk = maxLogLk.data();
+        s.exp_rel = expRel.data();
+        s.unique_out = uniqueOut.data();
+        s.n_unique = nUnique;
+    }
     double fx, f2x;
     int i;
     fx = -gammaLogLk(s, nullptr);
@@ -6202,15 +6607,328 @@ AbsNeighbourJoining(void)::MLSiteLikelihoodsByRate(std::vector<numeric_t, typena
     site_loglk.resize(nPos * options.nRateCats);
     /* save the original rates */
     assert(!rates.rates.empty());
+
+    TreeLikelihoodWork work;
+    collectLikelihoodNodes(work);
+
+    if (transmat && options.nCodes == 20 && options.verbose <= 1 && !options.diskComputing && nSeqs >= 2) {
+#if USE_CUDA
+        deviceML = false;
+#endif
+        const bool compact = (columns && columns->repeated());
+        const int64_t nUnique = compact ? (int64_t) columns->first.size() : nPos;
+        const int *firstPos = compact ? columns->first.data() : nullptr;
+        std::vector<double> compactOut(compact ? size_t(options.nRateCats) * nUnique : 0);
+        double *destBase = compact ? compactOut.data() : site_loglk.data();
+        const int64_t destStride = nUnique;
+
+        struct NodeStep {
+            int64_t node;
+            int nChild;
+            int64_t ch[3];
+            int chSlot[3];
+            int outSlot;
+        };
+        std::vector<int> nodeSlot(maxnodes, -1), freeSlots;
+        std::vector<NodeStep> steps(work.nodes.size());
+        int numTileSlots = 0;
+        for (size_t idx = 0; idx < work.nodes.size(); ++idx) {
+            const int64_t u = work.nodes[idx];
+            NodeStep &st = steps[idx];
+            st.node = u;
+            st.nChild = child[u].nChild;
+            for (int m = 0; m < st.nChild; ++m) {
+                const int64_t c = child[u].child[m];
+                st.ch[m] = c;
+                st.chSlot[m] = c < nSeqs ? -1 : nodeSlot[c];
+            }
+            if (u != root || st.nChild == 3) {
+                if (freeSlots.empty()) freeSlots.push_back(numTileSlots++);
+                st.outSlot = freeSlots.back();
+                freeSlots.pop_back();
+                if (u != root) nodeSlot[u] = st.outSlot;
+            } else {
+                st.outSlot = -1;
+            }
+            for (int m = 0; m < st.nChild; ++m) {
+                if (st.chSlot[m] >= 0) {
+                    freeSlots.push_back(st.chSlot[m]);
+                    nodeSlot[st.ch[m]] = -1;
+                }
+            }
+            if (u == root && st.outSlot >= 0) {
+                freeSlots.push_back(st.outSlot);
+            }
+        }
+
+        const int tileWidth = numTileSlots > 512 ? 16 : 64;
+        const int64_t nTiles = (nUnique + tileWidth - 1) / tileWidth;
+        const int64_t nSteps = (int64_t) steps.size();
+        const size_t vecsPerRate = size_t(maxnode) + size_t(nSteps) + 1;
+        const size_t bytesPerRate = vecsPerRate * 20 * sizeof(numeric_t);
+        const int64_t rateBatch = std::min<int64_t>(options.nRateCats,
+            std::max<int64_t>(1, (size_t(64) << 20) / std::max<size_t>(1, bytesPerRate)));
+
+        auto fillEigenOne = [&](double len, numeric_t rateVal, numeric_t *row) {
+            double relLen = len * rateVal;
+            if (relLen < options.MLMinRelBranchLength) relLen = options.MLMinRelBranchLength;
+            if (options.fastexp == 0 && sizeof(numeric_t) == sizeof(double)) {
+                if (op_t::ALIGNMENT >= 32) {
+                    deterministic_exp20(relLen, reinterpret_cast<const double *>(transmat.eigenval),
+                                        reinterpret_cast<double *>(row));
+                } else {
+                    for (int j = 0; j < 20; ++j)
+                        row[j] = deterministic_exp(relLen * transmat.eigenval[j]);
+                }
+            } else {
+                operations.vector_multiply_by(transmat.eigenval, relLen, 20, row);
+                operations.fastexp(row, 20, options.fastexp);
+            }
+        };
+
+        std::vector<numeric_t, typename op_t::Allocator> eigenArena(size_t(rateBatch) * vecsPerRate * 20);
+        std::atomic<bool> sweepOk(true);
+
+        for (int64_t rFirst = 0; rFirst < options.nRateCats && sweepOk.load(std::memory_order_relaxed); rFirst += rateBatch) {
+            const int64_t rCount = std::min<int64_t>(rateBatch, options.nRateCats - rFirst);
+            #pragma omp parallel for schedule(static) if(options.threads > 1 && rCount * vecsPerRate >= 256)
+            for (int64_t rb = 0; rb < rCount; ++rb) {
+                const numeric_t rateVal = _rates[rFirst + rb];
+                numeric_t *base = eigenArena.data() + size_t(rb) * vecsPerRate * 20;
+                for (int64_t v = 0; v < maxnode; ++v) {
+                    double cl = branchlength[v];
+                    if (cl < options.MLMinBranchLength) cl = options.MLMinBranchLength;
+                    fillEigenOne(cl, rateVal, base + size_t(v) * 20);
+                }
+                numeric_t *pairBase = base + size_t(maxnode) * 20;
+                for (int64_t idx = 0; idx < nSteps; ++idx) {
+                    const auto &st = steps[idx];
+                    fillEigenOne(branchlength[st.ch[0]] + branchlength[st.ch[1]], rateVal,
+                                 pairBase + size_t(idx) * 20);
+                }
+                if (child[root].nChild == 3) {
+                    fillEigenOne(branchlength[child[root].child[2]], rateVal,
+                                 pairBase + size_t(nSteps) * 20);
+                }
+            }
+
+            const int64_t totalTasks = rCount * nTiles;
+            #pragma omp parallel if(options.threads > 1 && totalTasks > 1 && nUnique * nSteps >= 512)
+            {
+                std::vector<numeric_t, typename op_t::Allocator> slotVecs(size_t(std::max(1, numTileSlots)) * tileWidth * 20);
+                std::vector<uint8_t> slotNonGap(size_t(std::max(1, numTileSlots)) * tileWidth);
+                alignas(64) numeric_t proj1[MAXCODES + 1][20], proj2[MAXCODES + 1][20];
+                alignas(64) numeric_t scaled[20], left[20], right[20], fPost[20];
+                alignas(64) double prod[64], accLogLk[64], logProd[64];
+                int colPos[64];
+
+                #pragma omp for schedule(dynamic, 1)
+                for (int64_t task = 0; task < totalTasks; ++task) {
+                    if (!sweepOk.load(std::memory_order_relaxed)) continue;
+                    const int64_t rb = task / nTiles;
+                    const int64_t tile = task % nTiles;
+                    const int64_t uBegin = tile * tileWidth;
+                    const int tileLen = (int) std::min<int64_t>(tileWidth, nUnique - uBegin);
+                    for (int s = 0; s < tileLen; ++s) {
+                        colPos[s] = compact ? firstPos[uBegin + s] : int(uBegin + s);
+                        prod[s] = 1.0;
+                        accLogLk[s] = 0.0;
+                    }
+
+                    const numeric_t *clampedBase = eigenArena.data() + size_t(rb) * vecsPerRate * 20;
+                    const numeric_t *pairBase = clampedBase + size_t(maxnode) * 20;
+
+                    auto evalPair = [&](int64_t c0, int s0, int64_t c1, int s1,
+                                        const numeric_t *eigenPair, bool rescaleUnderflow) -> bool {
+                        const char *codes0 = s0 < 0 ? profiles[c0].codes : nullptr;
+                        const char *codes1 = s1 < 0 ? profiles[c1].codes : nullptr;
+                        const numeric_t *vecs0 = s0 >= 0 ? slotVecs.data() + size_t(s0) * tileWidth * 20 : nullptr;
+                        const numeric_t *vecs1 = s1 >= 0 ? slotVecs.data() + size_t(s1) * tileWidth * 20 : nullptr;
+                        const uint8_t *ng0 = s0 >= 0 ? slotNonGap.data() + size_t(s0) * tileWidth : nullptr;
+                        const uint8_t *ng1 = s1 >= 0 ? slotNonGap.data() + size_t(s1) * tileWidth : nullptr;
+
+                        for (int s = 0; s < tileLen; ++s) {
+                            const int pos = colPos[s];
+                            const int code0 = s0 < 0 ? (int) codes0[pos] : NOCODE;
+                            const int code1 = s1 < 0 ? (int) codes1[pos] : NOCODE;
+                            const bool gap0 = s0 < 0 ? (code0 == NOCODE) : !ng0[s];
+                            const bool gap1 = s1 < 0 ? (code1 == NOCODE) : !ng1[s];
+                            if (gap0 && gap1) continue;
+                            const numeric_t *fA = (!gap0 && s0 >= 0) ? (vecs0 + s * 20) : transmat.codeFreq[code0];
+                            const numeric_t *fB = (!gap1 && s1 >= 0) ? (vecs1 + s * 20) : transmat.codeFreq[code1];
+                            const numeric_t lkAB = operations.vector_multiply3_sum(
+                                const_cast<numeric_t *>(eigenPair),
+                                const_cast<numeric_t *>(fA),
+                                const_cast<numeric_t *>(fB), 20);
+                            if (!(lkAB > 0)) return false;
+                            prod[s] *= lkAB;
+                            if (rescaleUnderflow) {
+                                while (prod[s] < Constants::LkUnderflow) {
+                                    prod[s] *= Constants::LkUnderflowInv;
+                                    accLogLk[s] -= Constants::LogLkUnderflow;
+                                }
+                            }
+                        }
+                        return true;
+                    };
+
+                    auto evalPosterior = [&](int64_t c0, int s0, int64_t c1, int s1, int outS) {
+                        const char *codes0 = s0 < 0 ? profiles[c0].codes : nullptr;
+                        const char *codes1 = s1 < 0 ? profiles[c1].codes : nullptr;
+                        const numeric_t *vecs0 = s0 >= 0 ? slotVecs.data() + size_t(s0) * tileWidth * 20 : nullptr;
+                        const numeric_t *vecs1 = s1 >= 0 ? slotVecs.data() + size_t(s1) * tileWidth * 20 : nullptr;
+                        const uint8_t *ng0 = s0 >= 0 ? slotNonGap.data() + size_t(s0) * tileWidth : nullptr;
+                        const uint8_t *ng1 = s1 >= 0 ? slotNonGap.data() + size_t(s1) * tileWidth : nullptr;
+                        numeric_t *outVecs = slotVecs.data() + size_t(outS) * tileWidth * 20;
+                        uint8_t *outNg = slotNonGap.data() + size_t(outS) * tileWidth;
+                        const numeric_t *e0 = clampedBase + size_t(c0) * 20;
+                        const numeric_t *e1 = clampedBase + size_t(c1) * 20;
+                        uint32_t mask1 = 0, mask2 = 0;
+
+                        for (int s = 0; s < tileLen; ++s) {
+                            const int pos = colPos[s];
+                            const int code0 = s0 < 0 ? (int) codes0[pos] : NOCODE;
+                            const int code1 = s1 < 0 ? (int) codes1[pos] : NOCODE;
+                            const bool gap0 = s0 < 0 ? (code0 == NOCODE) : !ng0[s];
+                            const bool gap1 = s1 < 0 ? (code1 == NOCODE) : !ng1[s];
+                            if (gap0 && gap1) {
+                                outNg[s] = 0;
+                                continue;
+                            }
+                            outNg[s] = 1;
+                            const numeric_t *a;
+                            if (!gap0 && s0 >= 0) {
+                                operations.vector_multiply(const_cast<numeric_t *>(vecs0 + s * 20),
+                                                           const_cast<numeric_t *>(e0), 20, scaled);
+                                transmat.rotate20(scaled, transmat.codeFreqT, left);
+                                a = left;
+                            } else {
+                                const int key = code0 == NOCODE ? MAXCODES : code0;
+                                if (!(mask1 & (1u << key))) {
+                                    mask1 |= (1u << key);
+                                    operations.vector_multiply(transmat.codeFreq[code0],
+                                                               const_cast<numeric_t *>(e0), 20, scaled);
+                                    transmat.rotate20(scaled, transmat.codeFreqT, proj1[key]);
+                                }
+                                a = proj1[key];
+                            }
+                            const numeric_t *b;
+                            if (!gap1 && s1 >= 0) {
+                                operations.vector_multiply(const_cast<numeric_t *>(vecs1 + s * 20),
+                                                           const_cast<numeric_t *>(e1), 20, scaled);
+                                transmat.rotate20(scaled, transmat.codeFreqT, right);
+                                b = right;
+                            } else {
+                                const int key = code1 == NOCODE ? MAXCODES : code1;
+                                if (!(mask2 & (1u << key))) {
+                                    mask2 |= (1u << key);
+                                    operations.vector_multiply(transmat.codeFreq[code1],
+                                                               const_cast<numeric_t *>(e1), 20, scaled);
+                                    transmat.rotate20(scaled, transmat.codeFreqT, proj2[key]);
+                                }
+                                b = proj2[key];
+                            }
+
+                            #pragma omp simd
+                            for (int j = 0; j < 20; ++j) {
+                                numeric_t value = (a[j] * b[j]) * transmat.statinv[j];
+                                fPost[j] = value >= 0 ? value : 0;
+                            }
+                            double fPostTot = operations.vector_sum(fPost, 20);
+                            double fPostInv = 1.0 / fPostTot;
+                            operations.vector_multiply_by(fPost, fPostInv, 20, fPost);
+                            int64_t ch = -1;
+                            if (!options.exactML) {
+                                for (int j = 0; j < 20; j++) {
+                                    if (fPost[j] >= Constants::approxMLminf) {
+                                        ch = j;
+                                        break;
+                                    }
+                                }
+                            }
+                            double w = 0;
+                            if (ch >= 0) {
+                                w = (fPost[ch] - transmat.nearP[ch][ch]) / (1.0 - transmat.nearP[ch][ch]);
+                                for (int j = 0; j < 20; j++) {
+                                    if (j != ch) {
+                                        double fRough = (1.0 - w) * transmat.nearP[ch][j];
+                                        if (fRough < fPost[j] * Constants::approxMLminratio) {
+                                            ch = -1;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            numeric_t *fOut = outVecs + s * 20;
+                            if (ch >= 0) {
+                                double wInvStat = w * transmat.statinv[ch];
+                                for (int j = 0; j < 20; j++) {
+                                    fOut[j] = wInvStat * transmat.codeFreq[ch][j] + (1.0 - w) * transmat.nearFreq[ch][j];
+                                }
+                            } else {
+                                transmat.rotate20(fPost, transmat.eigeninvT, fOut);
+                            }
+                        }
+                    };
+
+                    bool tileOk = true;
+                    for (int64_t idx = 0; idx < nSteps; ++idx) {
+                        const auto &st = steps[idx];
+                        if (!evalPair(st.ch[0], st.chSlot[0], st.ch[1], st.chSlot[1],
+                                      pairBase + size_t(idx) * 20, true)) {
+                            tileOk = false;
+                            break;
+                        }
+                        if (st.node != root) {
+                            evalPosterior(st.ch[0], st.chSlot[0], st.ch[1], st.chSlot[1], st.outSlot);
+                        } else if (st.nChild == 3) {
+                            evalPosterior(st.ch[0], st.chSlot[0], st.ch[1], st.chSlot[1], st.outSlot);
+                            if (!evalPair(st.node, st.outSlot, st.ch[2], st.chSlot[2],
+                                          pairBase + size_t(nSteps) * 20, false)) {
+                                tileOk = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!tileOk) {
+                        sweepOk.store(false, std::memory_order_relaxed);
+                        continue;
+                    }
+
+                    if (op_t::ALIGNMENT >= 32) {
+                        deterministic_log_batch(prod, logProd, tileLen);
+                    } else {
+                        for (int s = 0; s < tileLen; ++s) logProd[s] = deterministic_log(prod[s]);
+                    }
+                    double *dst = destBase + size_t(rFirst + rb) * destStride + uBegin;
+                    for (int s = 0; s < tileLen; ++s) {
+                        dst[s] = accLogLk[s] + logProd[s];
+                    }
+                }
+            }
+            progressReport.print("Site likelihoods with rate category %" PRId64 " of %d",
+                                 rFirst + rCount, options.nRateCats);
+        }
+
+        if (sweepOk.load(std::memory_order_relaxed)) {
+            if (compact) {
+                const int *colId = columns->id.data();
+                #pragma omp parallel for schedule(static) if(options.threads > 1 && options.nRateCats * nPos >= 16384)
+                for (int c = 0; c < options.nRateCats; ++c) {
+                    const double *src = compactOut.data() + size_t(c) * nUnique;
+                    double *dst = site_loglk.data() + size_t(c) * nPos;
+                    for (int64_t p = 0; p < nPos; ++p) dst[p] = src[colId[p]];
+                }
+            }
+            return;
+        }
+    }
+
     // During a rate sweep every site has the same rate. Use one table for all
     // positions, then restore the full model and its per-site assignments.
     Rates oldRates = std::move(rates);
     rates.reset(1, nPos);
 
-    // Reuse a single postorder for the sweep. Its lifetime ends before
-    // another NNI can change the topology.
-    TreeLikelihoodWork work;
-    collectLikelihoodNodes(work);
     for (int64_t iRate = 0; iRate < options.nRateCats; iRate++) {
         rates.rates[0] = _rates[iRate];
         recomputeMLProfiles(work);
@@ -7026,7 +7744,7 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
             return;
         }
 #endif
-        if (!distanceMatrix || options.nCodes != 20 || nCons) {
+        if (!distanceMatrix || options.nCodes != 20 || nCons || parallelSites()) {
             averageProfile(out, x, y, 0.5);
             return;
         }
@@ -7237,7 +7955,7 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
                 pair[1]=address.at(q[b[todo[j]]]);
             }
             const auto *terms=walk->pairTerms(pending);
-            #pragma omp parallel for schedule(static) num_threads(std::min(pending,options.threads))
+            #pragma omp parallel for schedule(static) if(pending > 1 && int64_t(pending) * nPos >= 32768)
             for (int j=0; j<pending; ++j) {
                 double top=0., weight=0.;
                 const auto *row=terms+j*nPos;
@@ -7250,9 +7968,8 @@ AbsNeighbourJoining(void)::balancedSPR(int64_t iRound, int64_t nRounds,
             }
         } else
 #endif
-        if (cut == root && nPos >= 512 && pending > 1 && pending * nPos >= 4096 && options.threads > 1) {
-            const int workers = std::min(pending, options.threads);
-            #pragma omp parallel for schedule(static) num_threads(workers)
+        if (cut == root && !parallelSites() && pending > 1 && int64_t(pending) * nPos >= 32768 && options.threads > 1) {
+            #pragma omp parallel for schedule(static)
             for (int j = 0; j < pending; ++j) measure(j);
         } else {
             for (int j = 0; j < pending; ++j) measure(j);

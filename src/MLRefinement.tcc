@@ -6,6 +6,7 @@ AbsNeighbourJoining(void)::gapProfiles() {
     if (gapDown.empty()) {
         gapDown.resize(maxnode * stride);
         gapUp.resize((maxnode - nSeqs) * stride);
+        #pragma omp parallel for schedule(static) if(options.verbose <= 1 && nSeqs * nPos >= 65536 && !omp_in_parallel())
         for (int64_t leaf = 0; leaf < nSeqs; ++leaf) {
             const char *c = profiles[leaf].codes;
             int64_t last = nPos;
@@ -238,7 +239,7 @@ AbsNeighbourJoining(void)::tryMLReattachments(const std::vector<NNIStats> &stats
         hostML();
 #endif
         std::vector<std::unique_ptr<Profile>> up(maxnodes);
-        #pragma omp parallel if(options.threadsLevel && options.verbose <= 1)
+        #pragma omp parallel if(options.threadsLevel && options.verbose <= 1 && !parallelSites())
         {
             for (const auto &level : levels) {
                 #pragma omp for schedule(static)

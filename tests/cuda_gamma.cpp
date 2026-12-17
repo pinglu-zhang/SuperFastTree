@@ -252,6 +252,46 @@ void opposingRates() {
     same(sums[2],-2.5*n);
 }
 
+void chunkedWalks() {
+    constexpr int n=67, roots=9000, depthLen=8;
+    std::vector<std::vector<unsigned char>> code(3,std::vector<unsigned char>(n));
+    std::vector<int> weights(n);
+    for (int j=0; j<n; ++j) {
+        weights[j]=1+j%3;
+        for (int i=0; i<3; ++i) code[i][j]=(j+i)%7 ? (j*5+i)%4 : 127;
+    }
+    Model<4> m={};
+    std::vector<Matrix<4>> p(4), qp(4);
+    for (int i=0; i<4; ++i) {
+        m.pi[i]=.25;
+        m.rate[i]=(i+1)*.3;
+        for (int k=0; k<4; ++k) m.q[i][k]=.25-(i==k);
+        for (int c=0; c<4; ++c)
+            for (int h=0; h<4; ++h) {
+                double e=std::exp(-m.rate[c]*(h+1)*.05);
+                for (int j=0; j<4; ++j) p[h].a[c][i][j]=(1-e)*.25+(i==j ? e : 0);
+            }
+    }
+    Plan walk;
+    for (int i=0; i<3; ++i) walk.add(-1,-1,i,i);
+    walk.base=walk.prefix=walk.matrices=3;
+    walk.scores.push_back({0,1,2,-1});
+    for (int r=0; r<roots; ++r) {
+        int cur=walk.add(r%3,-1,3);
+        walk.scores.push_back({cur,(r+1)%3,(r+2)%3,r%3});
+        for (int d=1; d<depthLen; ++d) {
+            cur=walk.add(cur,(r+d)%3,3);
+            walk.scores.push_back({cur,(r+1)%3,(r+2)%3,-1});
+        }
+    }
+    std::vector<double> a(walk.rows()), b(walk.rows());
+    Device<4> plain(code,weights), chunked(code,weights);
+    if (!plain.evaluate(walk,m,p,qp,1,n,1,a.data(),0)) std::abort();
+    walk.walks=true;
+    if (!chunked.evaluate(walk,m,p,qp,1,n,1,b.data(),0)) std::abort();
+    for (size_t i=0; i<a.size(); ++i) same(a[i],b[i]);
+}
+
 int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
@@ -261,5 +301,6 @@ int main() {
         check<20>(width);
     }
     opposingRates();
+    chunkedWalks();
     std::cout << "Gamma4 CUDA, scalar and cached likelihoods agree\n";
 }

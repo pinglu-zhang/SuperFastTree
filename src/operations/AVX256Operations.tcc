@@ -7,10 +7,10 @@ inline void veryfasttree::AVX256Operations<double>::
 vector_multiply(double f1[], double f2[], int64_t n, double fOut[]) {
     for (int64_t i = 0; i < n; i += 4) {
         __m256d a, b, c;
-        a = _mm256_load_pd(f1 + i);
-        b = _mm256_load_pd(f2 + i);
+        a = _mm256_loadu_pd(f1 + i);
+        b = _mm256_loadu_pd(f2 + i);
         c = _mm256_mul_pd(a, b);
-        _mm256_store_pd(fOut + i, c);
+        _mm256_storeu_pd(fOut + i, c);
     }
 }
 
@@ -20,17 +20,17 @@ vector_multiply(float f1[], float f2[], int64_t n, float fOut[]) {
     int64_t m = n - (n % 8);
     for (int64_t i = 0; i < m; i += 8) {
         __m256 a, b, c;
-        a = _mm256_load_ps(f1 + i);
-        b = _mm256_load_ps(f2 + i);
+        a = _mm256_loadu_ps(f1 + i);
+        b = _mm256_loadu_ps(f2 + i);
         c = _mm256_mul_ps(a, b);
-        _mm256_store_ps(fOut + i, c);
+        _mm256_storeu_ps(fOut + i, c);
     }
     for (; m < n; m += 4) {
         __m128 a, b, c;
-        a = _mm_load_ps(f1 + m);
-        b = _mm_load_ps(f2 + m);
+        a = _mm_loadu_ps(f1 + m);
+        b = _mm_loadu_ps(f2 + m);
         c = _mm_mul_ps(a, b);
-        _mm_store_ps(fOut + m, c);
+        _mm_storeu_ps(fOut + m, c);
     }
 }
 
@@ -38,9 +38,9 @@ template<>
 inline void veryfasttree::AVX256Operations<double>::vector_add(double fTot[], double fAdd[], int64_t n) {
     __m256d a, b;
     for (int64_t i = 0; i < n; i += 4) {
-        a = _mm256_load_pd(fTot + i);
-        b = _mm256_load_pd(fAdd + i);
-        _mm256_store_pd(fTot + i, _mm256_add_pd(a, b));
+        a = _mm256_loadu_pd(fTot + i);
+        b = _mm256_loadu_pd(fAdd + i);
+        _mm256_storeu_pd(fTot + i, _mm256_add_pd(a, b));
     }
 }
 
@@ -49,12 +49,12 @@ inline void veryfasttree::AVX256Operations<float>::vector_add(float fTot[], floa
     __m256 a, b;
     int64_t i = 0;
     for (; i + 8 <= n; i += 8) {
-        a = _mm256_load_ps(fTot + i);
-        b = _mm256_load_ps(fAdd + i);
-        _mm256_store_ps(fTot + i, _mm256_add_ps(a, b));
+        a = _mm256_loadu_ps(fTot + i);
+        b = _mm256_loadu_ps(fAdd + i);
+        _mm256_storeu_ps(fTot + i, _mm256_add_ps(a, b));
     }
     for (; i < n; i += 4) {
-        _mm_store_ps(fTot + i, _mm_add_ps(_mm_load_ps(fTot + i), _mm_load_ps(fAdd + i)));
+        _mm_storeu_ps(fTot + i, _mm_add_ps(_mm_loadu_ps(fTot + i), _mm_loadu_ps(fAdd + i)));
     }
 }
 
@@ -64,9 +64,9 @@ vector_multiply_by(double f[], double fBy, int64_t n, double fOut[]) {
     __m256d c = _mm256_set1_pd(fBy);
     for (int64_t i = 0; i < n; i += 4) {
         __m256d a, b;
-        a = _mm256_load_pd(f + i);
+        a = _mm256_loadu_pd(f + i);
         b = _mm256_mul_pd(a, c);
-        _mm256_store_pd(fOut + i, b);
+        _mm256_storeu_pd(fOut + i, b);
     }
 }
 
@@ -77,15 +77,15 @@ vector_multiply_by(float f[], float fBy, int64_t n, float fOut[]) {
     int64_t m = n - (n % 8);
     for (int64_t i = 0; i < m; i += 8) {
         __m256 a, b;
-        a = _mm256_load_ps(f + i);
+        a = _mm256_loadu_ps(f + i);
         b = _mm256_mul_ps(a, c);
-        _mm256_store_ps(fOut + i, b);
+        _mm256_storeu_ps(fOut + i, b);
     }
     for (; m < n; m += 4) {
         __m128 a, b;
-        a = _mm_load_ps(f + m);
+        a = _mm_loadu_ps(f + m);
         b = _mm_mul_ps(a, _mm256_castps256_ps128(c));
-        _mm_store_ps(fOut + m, b);
+        _mm_storeu_ps(fOut + m, b);
     }
 }
 
@@ -95,9 +95,9 @@ vector_add_mult(double fTot[], double fAdd[], double weight, int64_t n) {
     __m256d w = _mm256_set1_pd(weight);
     for (int64_t i = 0; i < n; i += 4) {
         __m256d tot, add;
-        tot = _mm256_load_pd(fTot + i);
-        add = _mm256_load_pd(fAdd + i);
-        _mm256_store_pd(fTot + i, _mm256_add_pd(tot, _mm256_mul_pd(add, w)));
+        tot = _mm256_loadu_pd(fTot + i);
+        add = _mm256_loadu_pd(fAdd + i);
+        _mm256_storeu_pd(fTot + i, _mm256_add_pd(tot, _mm256_mul_pd(add, w)));
     }
 }
 
@@ -108,15 +108,15 @@ vector_add_mult(float fTot[], float fAdd[], float weight, int64_t n) {
     int64_t m = n - (n % 8);
     for (int64_t i = 0; i < m; i += 8) {
         __m256 tot, add;
-        tot = _mm256_load_ps(fTot + i);
-        add = _mm256_load_ps(fAdd + i);
-        _mm256_store_ps(fTot + i, _mm256_add_ps(tot, _mm256_mul_ps(add, w)));
+        tot = _mm256_loadu_ps(fTot + i);
+        add = _mm256_loadu_ps(fAdd + i);
+        _mm256_storeu_ps(fTot + i, _mm256_add_ps(tot, _mm256_mul_ps(add, w)));
     }
     for (; m < n; m += 4) {
         __m128 tot, add;
-        tot = _mm_load_ps(fTot + m);
-        add = _mm_load_ps(fAdd + m);
-        _mm_store_ps(fTot + m, _mm_add_ps(tot, _mm_mul_ps(add, _mm256_castps256_ps128(w))));
+        tot = _mm_loadu_ps(fTot + m);
+        add = _mm_loadu_ps(fAdd + m);
+        _mm_storeu_ps(fTot + m, _mm_add_ps(tot, _mm_mul_ps(add, _mm256_castps256_ps128(w))));
     }
 }
 
@@ -126,11 +126,11 @@ inline void veryfasttree::AVX256Operations<double>::
 matrix_by_vector4(double mat[][row], double vec[], double out[]) {
     __m256d o = _mm256_setzero_pd();
     for (int64_t j = 0; j < 4; j++) {
-        __m256d m = _mm256_load_pd(&mat[j][0]);
+        __m256d m = _mm256_loadu_pd(&mat[j][0]);
         __m256d vj = _mm256_broadcast_sd(&vec[j]);
         o = _mm256_add_pd(o, _mm256_mul_pd(vj, m));
     }
-    _mm256_store_pd(out, o);
+    _mm256_storeu_pd(out, o);
 }
 
 template<>
@@ -140,11 +140,11 @@ matrix_by_vector4(float mat[][row], float vec[], float out[]) {
     __m128 o = _mm_setzero_ps();
     /* result is a sum of vectors: sum(k) v[k] * mat[k][] */
     for (int64_t j = 0; j < 4; j++) {
-        __m128 m = _mm_load_ps(&mat[j][0]);
+        __m128 m = _mm_loadu_ps(&mat[j][0]);
         __m128 vj = _mm_load1_ps(&vec[j]);    /* is it faster to shuffle v? */
         o = _mm_add_ps(o, _mm_mul_ps(vj, m));
     }
-    _mm_store_ps(out, o);
+    _mm_storeu_ps(out, o);
 }
 
 template<>
@@ -171,14 +171,14 @@ inline void veryfasttree::AVX256Operations<float>::fastexp(float fTot[], int64_t
     } else {
         int64_t m = n - (n % 8);
         for (int64_t k = 0; k < m; k += 8) {
-            __m256 nums = _mm256_load_ps(&fTot[k]);
+            __m256 nums = _mm256_loadu_ps(&fTot[k]);
             __m256 res = fastexpImpl(nums);
-            _mm256_store_ps(&fTot[k], res);
+            _mm256_storeu_ps(&fTot[k], res);
         }
         if (n != m) {
-            __m128 nums = _mm_load_ps(&fTot[m]);
+            __m128 nums = _mm_loadu_ps(&fTot[m]);
             __m128 res = fastexpImpl(nums);
-            _mm_store_ps(&fTot[m], res);
+            _mm_storeu_ps(&fTot[m], res);
         }
     }
 }
@@ -195,9 +195,9 @@ inline void veryfasttree::AVX256Operations<double>::fastexp(double fTot[], int64
         }
     } else if (lvl == 2) {
         for (int64_t k = 0; k < n; k += 4) {
-            __m256d nums = _mm256_load_pd(&fTot[k]);
+            __m256d nums = _mm256_loadu_pd(&fTot[k]);
             __m256d res = fastexpImpl(nums);
-            _mm256_store_pd(&fTot[k], res);
+            _mm256_storeu_pd(&fTot[k], res);
         }
     } else {
         int64_t m = n - (n % 8);

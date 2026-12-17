@@ -142,29 +142,41 @@ __global__ void profilePairs(Profiles p, const int *rows, const int *cols, int n
     if (r < c && c < mirror) result[size_t(c) * nc + r] = sum;
 }
 
-// For a short row, parallelize within each pair to hide site load latency.
+// For a short row, overlap site loads and dot products of the next tile
+// with a dedicated accumulator warp preserving exact serial site order.
+constexpr int shortThreads = block + 32;
 __global__ void shortPairs(Profiles p, const int *rows, const int *cols, CudaDistance *result, int expired) {
     __shared__ PairTable table;
+    __shared__ CudaDistance terms[2][block];
     table.load(p.model);
     __syncthreads();
-    __shared__ CudaDistance terms[block];
-    int a = rows[blockIdx.y + (int(blockIdx.x) < expired)], b = cols[blockIdx.x];
+    const int a = rows[blockIdx.y + (int(blockIdx.x) < expired)], b = cols[blockIdx.x];
+    const bool valid = a != -2 && b != -2;
+    const int tiles = (p.sites + block - 1) / block;
+    if (tiles > 0 && threadIdx.x < block) {
+        const int i = threadIdx.x;
+        terms[0][i] = (i < p.sites && valid) ? term(p, table, a, b, i) : CudaDistance{};
+    }
+    __syncthreads();
     double sum = 0, count = 0;
-    for (int first = 0; first < p.sites; first += block) {
-        int i = first + threadIdx.x;
-        terms[threadIdx.x] = i < p.sites && a != -2 && b != -2 ? term(p, table, a, b, i) : CudaDistance{};
-        __syncthreads();
-        if (!threadIdx.x) {
-            // Load independent terms ahead, retaining the serial sum order.
+    for (int t = 0; t < tiles; ++t) {
+        const int nextFirst = (t + 1) * block;
+        if (nextFirst < p.sites && threadIdx.x < block) {
+            const int i = nextFirst + threadIdx.x;
+            terms[(t + 1) & 1][threadIdx.x] = (i < p.sites && valid) ? term(p, table, a, b, i) : CudaDistance{};
+        }
+        if (threadIdx.x == block) {
+            const int n = min(block, p.sites - t * block);
+            const CudaDistance *buf = terms[t & 1];
             #pragma unroll 8
-            for (int j = 0; j < min(block, p.sites - first); ++j) {
-                sum += terms[j].top;
-                count += terms[j].weight;
+            for (int j = 0; j < n; ++j) {
+                sum += buf[j].top;
+                count += buf[j].weight;
             }
         }
         __syncthreads();
     }
-    if (!threadIdx.x) result[size_t(blockIdx.y) * gridDim.x + blockIdx.x] = {sum, count};
+    if (threadIdx.x == block) result[size_t(blockIdx.y) * gridDim.x + blockIdx.x] = {sum, count};
 }
 
 // Rebuild in active-node order, with one warp sharing the profile load
@@ -211,7 +223,8 @@ __global__ void joinProfile(Profiles p, int a, int b, int slot, double lambda, i
 
     auto &out = p.out[i];
     const double wn = joined.weight;
-    const double *fn = joined.code == gap ? joined.freq : p.model->freq[joined.code];
+    const bool denseJoin = joined.code == gap;
+    const double *fnRow = denseJoin ? nullptr : p.model->freq[joined.code];
     const double old = out.weight * (n + 1);
     const double weight = (old + wn - wa - wb) / n;
     double f[20];
@@ -220,7 +233,7 @@ __global__ void joinProfile(Profiles p, int a, int b, int slot, double lambda, i
         double v = out.freq[k] * old;
         if (wa > 0) v += -wa * fa[k];
         if (wb > 0) v += -wb * fb[k];
-        if (wn > 0) v += wn * fn[k];
+        if (wn > 0) v += wn * (denseJoin ? joined.freq[k] : fnRow[k]);
         f[k] = v;
     }
     out.weight = weight > 0 ? weight : 1e-20;
@@ -256,8 +269,9 @@ struct CudaJoining::Storage {
     PinnedBuffer<CudaDistance> host, seedRows;
     // One outstanding short row. The producer publishes IDs before
     // launch, the host consumes results only after stream completion.
-    MappedBuffer<int> shortIds{wideBatch+2};
-    MappedBuffer<CudaDistance> shortResults{wideBatch};
+    const int shortCap;
+    MappedBuffer<int> shortIds;
+    MappedBuffer<CudaDistance> shortResults;
     bool direct=false;
     Profiles profiles;
     std::vector<int> slots, free[2];
@@ -281,6 +295,8 @@ struct CudaJoining::Storage {
         hostCodes(size_t(n / 2 + 1 - resident) * l), hostWeights(size_t(n / 2 + 1 - resident) * l),
         hostFreq(size_t(n / 2 + 1 - resident) * l * 20), hostOut(l),
         ids(indices.size()), host(std::max<size_t>(2 * n, size_t(m) * 2 * m)), seedRows(size_t(seedBatch) * n),
+        shortCap(std::min<int>(wideBatch, std::max(64, 4 * n + 2 * m))),
+        shortIds(shortCap + 2), shortResults(shortCap),
         profiles{n, l, stride, n + resident, leaves.data(), model.data(),
                  {codes.data(), weights.data(), freq.data()},
                  {hostCodes.data(), hostWeights.data(), hostFreq.data()}, out.data(), distances.data()},
@@ -310,9 +326,22 @@ CudaJoining::CudaJoining(int n, int l, int m, const CudaDistanceMatrix &matrix,
         for (int j = 0; j < i; ++j)
             s.symmetric &= matrix.distance[i][j] == matrix.distance[j][i];
     std::vector<unsigned char> transposed(s.leaves.size());
-    for (int i = 0; i < l; ++i)
-        for (int j = 0; j < n; ++j)
-            transposed[size_t(i) * s.profiles.stride + j] = codes[j][i];
+    constexpr int tile = 64;
+    const int nBlocks = (n + tile - 1) / tile;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) if(size_t(n) * l > 65536)
+#endif
+    for (int jb = 0; jb < nBlocks; ++jb) {
+        const int j0 = jb * tile, j1 = std::min(n, j0 + tile);
+        for (int i0 = 0; i0 < l; i0 += tile) {
+            const int i1 = std::min(l, i0 + tile);
+            for (int j = j0; j < j1; ++j) {
+                const char *src = codes[j];
+                for (int i = i0; i < i1; ++i)
+                    transposed[size_t(i) * s.profiles.stride + j] = src[i];
+            }
+        }
+    }
     s.stream.upload(s.leaves.data(), transposed.data(), s.leaves.size());
     s.stream.upload(s.model.data(), &matrix, 1);
     s.reset(n);
@@ -378,7 +407,7 @@ void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool
         profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(
             s.profiles, row, col, nc, count, s.results.data(), 0, mirror);
     } else {
-        shortPairs<<<dim3(nc, nr), block, 0, s.stream>>>(s.profiles, row, col, s.results.data(), 0);
+        shortPairs<<<dim3(nc, nr), shortThreads, 0, s.stream>>>(s.profiles, row, col, s.results.data(), 0);
     }
     s.stream.download(s.host.data(), s.results.data(), size_t(nr) * nc);
 }
@@ -386,7 +415,7 @@ void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool
 void CudaJoining::submitCandidates(int node, int expired) {
     auto &s = *storage;
     const int count = cols.size();
-    s.direct=count<wideBatch;
+    s.direct=count<s.shortCap;
     int *ids = s.direct ? s.shortIds.hostData() : s.ids.data();
     ids[0] = s.slots[node];
     ids[1] = -1;
@@ -401,9 +430,11 @@ void CudaJoining::submitCandidates(int node, int expired) {
     if (count >= wideBatch) {
         profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, row + 2, count, count,
                                                             s.results.data(), expired, 0);
+    } else if (!s.direct) {
+        shortPairs<<<count, shortThreads, 0, s.stream>>>(s.profiles, row, row + 2, s.results.data(), expired);
     } else {
         row=s.shortIds.data();
-        shortPairs<<<count, block, 0, s.stream>>>(s.profiles, row, row + 2, s.shortResults.data(), expired);
+        shortPairs<<<count, shortThreads, 0, s.stream>>>(s.profiles, row, row + 2, s.shortResults.data(), expired);
         return;
     }
     s.stream.download(s.host.data(), s.results.data(), count);

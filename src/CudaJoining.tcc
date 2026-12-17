@@ -24,7 +24,7 @@ AbsNeighbourJoining(bool)::batchCandidates(std::vector<Besthit> &hits, int64_t a
 
 AbsNeighbourJoining(bool)::queueCandidates(const std::vector<Besthit> &hits, int64_t active, bool changedOnly) {
     gpu->outCount = -1;
-    if (hits.size() < 12) return false;
+    if (hits.size() < 32) return false;
     const auto needsDistance = [&](const Besthit &h) {
         return changedOnly ? h.dist == (numeric_t) -1e20 : h.dist < 0;
     };
@@ -38,7 +38,7 @@ AbsNeighbourJoining(bool)::queueCandidates(const std::vector<Besthit> &hits, int
     const int expired = ids.size();
     for (const auto &h : hits)
         if (needsDistance(h)) ids.push_back(h.j);
-    if (ids.size() < 12) return false;
+    if (ids.size() < 32) return false;
     gpu->outCount = expired;
     gpu->submitCandidates(hits.front().i, expired);
     return true;
