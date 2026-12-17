@@ -16,7 +16,8 @@ inline int strips(int sites) {
 // across all sites. A CAT recomputation shares one 40-value table per rate.
 template<bool Sweep>
 __global__ void level(CudaTree tree, const CudaBranch *branches, const double *rates, int categories,
-                      const int64_t *ratecat, double minimum, double *rows, int codeStride) {
+                      const int64_t *ratecat, double minimum, double *rows, int codeStride,
+                      const int *positions=nullptr) {
     extern __shared__ double table[];
     const CudaBranch branch = branches[blockIdx.x];
     const size_t rateOffset = size_t(blockIdx.y) * tree.leaves * tree.sites;
@@ -35,8 +36,8 @@ __global__ void level(CudaTree tree, const CudaBranch *branches, const double *r
     }
     __syncthreads();
     for (int pos = blockIdx.z * blockDim.x + threadIdx.x; pos < tree.sites; pos += gridDim.z * blockDim.x) {
-        const double *a = tree.get(branch.a, pos, codeStride);
-        const double *b = tree.get(branch.b, pos, codeStride);
+        const double *a = tree.get(branch.a, pos, codeStride, positions);
+        const double *b = tree.get(branch.b, pos, codeStride, positions);
         const bool gap = !a && !b;
         if (!a) a = m.freq[20];
         if (!b) b = m.freq[20];
@@ -49,7 +50,7 @@ __global__ void level(CudaTree tree, const CudaBranch *branches, const double *r
         if (gap) out[0] = math_detail::value(0x7ff8000000000000ULL);
         else posterior20(m, a, b, e, e + 20, out);
         if (Sweep && branch.third >= 0) {
-            const double *c = tree.get(branch.third, pos, codeStride);
+            const double *c = tree.get(branch.third, pos, codeStride, positions);
             rows[offset + tree.sites] = gap && !c ? 1.0 :
                 dot20(e + 60, gap ? m.freq[20] : out, c ? c : m.freq[20]);
         }
@@ -135,11 +136,12 @@ struct Layout {
     Layout(int n, int l, int cats, size_t limit) {
         size_t available, total;
         cudaCheck(cudaMemGetInfo(&available, &total));
-        // Of the quarter outside the sweep bank, reserve one fourth for
-        // quartet scratch. Each concurrent trial needs 16 AA profiles.
-        waveCapacity = int(std::max<size_t>(1, available / 16 / (16 * 20 * sizeof(double) * l)));
+        // The bank shares memory with the code array, transfer staging,
+        // the ancestor cache and 16 transient profiles per quartet.
+        // Budget a third of the remaining sixth for wave scratch.
+        waveCapacity = int(std::max<size_t>(1, available / 18 / (16 * 20 * sizeof(double) * l)));
         const size_t perSite = size_t(n / 2) * 20 + n;
-        const size_t budget = std::max(perSite, std::min(limit, available * 3 / 4) / sizeof(double));
+        const size_t budget = std::max(perSite, std::min(limit, available / 6 * 5) / sizeof(double));
         resident = std::min<size_t>(n, budget / (size_t(l) * 20));
         tile = std::min<size_t>(l, budget / perSite);
         // Reuse the downward bank for rate sweeps. Extra free memory need
@@ -161,7 +163,7 @@ struct CudaLikelihood::Storage {
     DeviceBuffer<double> vectors, scores, categories, output;
     MappedBuffer<double> overflow;
     DeviceBuffer<int64_t> assignments;
-    DeviceBuffer<int> ids;
+    DeviceBuffer<int> ids, representatives;
     DeviceBuffer<double> packed;
     PinnedBuffer<double> staging;
     PinnedBuffer<CudaBranch> ordered;
@@ -177,7 +179,7 @@ struct CudaLikelihood::Storage {
           codes(size_t(n) * l), model(1), branches(n), vectors(layout.doubles),
           scores(n), categories(cats), output(size_t(l) * cats),
           overflow(0), assignments(l),
-          ids(chunkSize), packed(size_t(chunkSize) * l * 20), staging(packed.size()), ordered(n),
+          ids(chunkSize), representatives(l), packed(size_t(chunkSize) * l * 20), staging(packed.size()), ordered(n),
           tree{n, l, codes.data(), vectors.data(), model.data(), overflow.data(), layout.resident},
           minimum(minRelative) {
         int device;
@@ -267,6 +269,13 @@ void CudaLikelihood::transfer(int first, int nodes, bool upload) {
 void CudaLikelihood::transfer(const int *ids, int nodes, bool upload) {
     auto &s = *storage;
     const size_t stride = size_t(s.sites) * 20;
+    // Initial imports visit nodes in order. Copy resident runs directly
+    // and postpone mapping the tail until the first nonresident node.
+    if (ids[0]+nodes<=s.nodes+s.layout.resident && ids[nodes-1]==ids[0]+nodes-1) {
+        int i=1;
+        while (i<nodes && ids[i]==ids[0]+i) ++i;
+        if (i==nodes) return transfer(ids[0],nodes,upload);
+    }
     s.stream.upload(s.ids.data(), ids, nodes);
     const size_t blocks = (stride + block - 1) / block;
     const dim3 grid(nodes, std::min<size_t>(65535, blocks), (blocks + 65534) / 65535);
@@ -308,13 +317,15 @@ double CudaLikelihood::logLikelihood(const std::vector<CudaBranch> &postorder, c
 }
 
 void CudaLikelihood::sweep(const std::vector<CudaBranch> &postorder, const double *rates,
-                          int count, double *result) {
+                          int count, double *result, const std::vector<int> &positions) {
     auto &s = *storage;
     s.prepare(postorder, rates, count, true);
-    for (int p = 0; p < s.sites; p += s.layout.tile) {
+    const int sites=positions.empty() ? s.sites : int(positions.size());
+    if (!positions.empty()) s.stream.upload(s.representatives.data(),positions.data(),sites);
+    for (int p = 0; p < sites; p += s.layout.tile) {
         CudaTree tree = s.tree;
-        tree.sites = std::min(s.sites - p, s.layout.tile);
-        tree.codes += p;
+        tree.sites = std::min(sites - p, s.layout.tile);
+        if (positions.empty()) tree.codes += p;
         double *rows = tree.vectors + size_t(s.layout.batch) * (s.nodes / 2) * tree.sites * 20;
         for (int first = 0; first < count; first += s.layout.batch) {
             const int size = std::min(count - first, s.layout.batch);
@@ -322,15 +333,15 @@ void CudaLikelihood::sweep(const std::vector<CudaBranch> &postorder, const doubl
             for (int end : s.ends) {
                 level<true><<<dim3(end - start, size, strips(tree.sites)), block, 80 * sizeof(double), s.stream>>>(
                     tree, s.branches.data() + start, s.categories.data() + first, 1, nullptr,
-                    s.minimum, rows, s.sites);
+                    s.minimum, rows, s.sites, positions.empty() ? nullptr : s.representatives.data()+p);
                 start = end;
             }
             fold<<<dim3((tree.sites + block - 1) / block, size), block, 0, s.stream>>>(
                 rows, s.nodes, tree.sites, postorder.size(), postorder.back().third >= 0,
-                s.output.data() + size_t(first) * s.sites + p, s.sites);
+                s.output.data() + size_t(first) * sites + p, sites);
         }
     }
-    s.stream.download(result, s.output.data(), size_t(count) * s.sites);
+    s.stream.download(result, s.output.data(), size_t(count) * sites);
     s.stream.wait();
 }
 

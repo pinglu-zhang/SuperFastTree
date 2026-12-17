@@ -54,6 +54,7 @@ public:
     MappedBuffer(const MappedBuffer &) = delete;
     MappedBuffer &operator=(const MappedBuffer &) = delete;
     T *data() const { return device; }
+    T *hostData() const { return host; }
     void grow(size_t n, cudaStream_t stream) {
         if (n <= count) return;
         MappedBuffer<T> larger(n);

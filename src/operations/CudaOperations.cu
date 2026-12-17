@@ -254,6 +254,11 @@ struct CudaJoining::Storage {
     PinnedBuffer<CudaSite> hostOut;
     PinnedBuffer<int> ids;
     PinnedBuffer<CudaDistance> host, seedRows;
+    // One outstanding short row. The producer publishes IDs before
+    // launch, the host consumes results only after stream completion.
+    MappedBuffer<int> shortIds{wideBatch+2};
+    MappedBuffer<CudaDistance> shortResults{wideBatch};
+    bool direct=false;
     Profiles profiles;
     std::vector<int> slots, free[2];
     bool symmetric = true;
@@ -351,6 +356,7 @@ const CudaDistance *CudaJoining::seeds(const int *nodes, int count) {
 
 void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool leaf) {
     auto &s = *storage;
+    s.direct=false;
     int *ids = s.ids.data();
     for (int i = 0; i < nr; ++i) {
         ids[i] = left[i] < 0 ? -1 : s.slots[left[i]];
@@ -380,11 +386,12 @@ void CudaJoining::submit(const int *left, int nr, const int *right, int nc, bool
 void CudaJoining::submitCandidates(int node, int expired) {
     auto &s = *storage;
     const int count = cols.size();
-    int *ids = s.ids.data();
+    s.direct=count<wideBatch;
+    int *ids = s.direct ? s.shortIds.hostData() : s.ids.data();
     ids[0] = s.slots[node];
     ids[1] = -1;
     for (int i = 0; i < count; ++i) ids[2 + i] = s.slots[cols[i]];
-    s.stream.upload(s.indices.data(), ids, count + 2);
+    if (!s.direct) s.stream.upload(s.indices.data(), ids, count + 2);
     if (expired && s.codeDistDirty) {
         const int size = 20 * s.profiles.sites;
         fillDistances<<<(size + block - 1) / block, block, 0, s.stream>>>(s.profiles);
@@ -395,7 +402,9 @@ void CudaJoining::submitCandidates(int node, int expired) {
         profilePairs<<<(count + 31) / 32, 32, 0, s.stream>>>(s.profiles, row, row + 2, count, count,
                                                             s.results.data(), expired, 0);
     } else {
-        shortPairs<<<count, block, 0, s.stream>>>(s.profiles, row, row + 2, s.results.data(), expired);
+        row=s.shortIds.data();
+        shortPairs<<<count, block, 0, s.stream>>>(s.profiles, row, row + 2, s.shortResults.data(), expired);
+        return;
     }
     s.stream.download(s.host.data(), s.results.data(), count);
 }
@@ -405,7 +414,7 @@ const CudaDistance *CudaJoining::collect() {
     const auto status = cudaStreamQuery(s.stream);
     if (status == cudaErrorNotReady) s.stream.wait();
     else cudaCheck(status);
-    return s.host.data();
+    return s.direct ? s.shortResults.hostData() : s.host.data();
 }
 
 const CudaDistance *CudaJoining::pairs(const int *left, int nr, const int *right, int nc, bool leaf) {

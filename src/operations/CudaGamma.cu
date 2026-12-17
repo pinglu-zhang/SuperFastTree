@@ -37,6 +37,47 @@ dim3 grid(int strips, int rows) {
 
 __device__ int rowIndex() { return blockIdx.y+blockIdx.z*gridDim.y; }
 
+// One block per branch and category. Divide once per (row, eigenmode),
+// then reuse the rounded quotient for every column, as in Search::expand.
+// Matrix products and the diagonal correction are left folds.
+template<int S>
+__global__ void expandMatrices(const Model<S> *model, const Spectrum<S> *spectra,
+                               Matrix<S> *matrix, Matrix<S> *qp) {
+    const int branch=blockIdx.x, c=blockIdx.y;
+    __shared__ double f[S][S], p[S][S];
+    for (int h=threadIdx.x; h<S*S; h+=blockDim.x) {
+        const int i=h/S, k=h%S;
+        f[i][k]=model->basis[i][k]*spectra[branch].e[c][k]/model->pi[i];
+    }
+    __syncthreads();
+    for (int h=threadIdx.x; h<S*S; h+=blockDim.x) {
+        const int i=h/S, j=h%S;
+        double sum=0.;
+        #pragma unroll
+        for (int k=0; k<S; ++k) sum+=f[i][k]*model->basis[j][k];
+        p[i][j]=sum;
+    }
+    __syncthreads();
+    if (threadIdx.x<S) {
+        const int i=threadIdx.x;
+        double diag=1.;
+        #pragma unroll
+        for (int j=0; j<S; ++j) if (i!=j) diag-=p[i][j];
+        p[i][i]=diag;
+    }
+    __syncthreads();
+    for (int h=threadIdx.x; h<S*S; h+=blockDim.x) {
+        const int i=h/S, j=h%S;
+        matrix[branch].a[c][i][j]=p[i][j];
+        if (qp && spectra[branch].tip) {
+            double sum=0.;
+            #pragma unroll
+            for (int k=0; k<S; ++k) sum+=model->q[i][k]*p[k][j];
+            qp[branch].a[c][i][j]=sum;
+        }
+    }
+}
+
 template<int S>
 __global__ void propagate(Batch<S> b, const Send *work, int count) {
     const int j=blockIdx.x*blockDim.x+threadIdx.x;
@@ -144,7 +185,7 @@ __global__ void differentiate(Batch<S> b, const Derivative *ops, int first, int 
             }
             const int h=(c*S+i)*b.width;
             const double rest=b.model->pi[i]*y[h]*z[h];
-            den+=a[i]*rest*r;
+            den+=x[h]*rest*r;
             g+=change*rest;
         }
         num+=b.model->rate[c]*g*r;
@@ -177,12 +218,15 @@ __global__ void reduce(Batch<S> b, int scores, int rows, double *partial, double
             }
             value*=b.weights[b.pattern(j)];
         }
-        #pragma unroll
-        for (int t=0; t<32 && h+t<end; t+=lanes) {
-            double tile=0;
+        {
+            double tile=0.;
             #pragma unroll
-            for (int i=0; i<8; ++i) tile+=__shfl_sync(0xffffffff,value,t+i);
-            sum+=tile;
+            for (int k=0; k<lanes; ++k) tile+=__shfl_sync(0xffffffff,value,k,lanes);
+            #pragma unroll
+            for (int t=0; t<32; t+=lanes) {
+                const double part=__shfl_sync(0xffffffff,tile,t);
+                if (h+t<end) sum+=part;
+            }
         }
     }
     if (!lane) partial[size_t(start/group)*rows+row]=sum;
@@ -208,6 +252,54 @@ __global__ void resample(const double *delta, const uint32_t *counts, int n, int
     sums[size_t(rowIndex())*reps+r]=total;
 }
 
+// Topologically sort each walk by hop count, independent of the
+// order of its priority queue. Only two successive frontiers are live.
+// Keep raw likelihoods in frontier order and undo this permutation on
+// the host, after all sites have been reduced in their original order.
+struct Walks {
+    std::vector<int> begin, index;
+    std::vector<Score> scores;
+    int slots;
+    explicit Walks(const Plan &plan) : slots(plan.slots) {
+        if (!plan.walks) return;
+        const int n=int(plan.scores.size())-1;
+        std::vector<int> depth(n);
+        for (int i=0; i<n; ++i) {
+            const int a=plan.sends[plan.prefix+i].a-plan.base;
+            const int d=depth[i]=a<0 ? 0 : depth[a]+1;
+            if (d==int(begin.size())) begin.push_back(0);
+            ++begin[d];
+        }
+        const int width=*std::max_element(begin.begin(),begin.end());
+        slots=plan.base+2*width;
+        int first=0;
+        for (int &size : begin) {
+            const int count=size;
+            size=first;
+            first+=count;
+        }
+        index.resize(n);
+        for (int i=0; i<n; ++i) index[begin[depth[i]]++]=i;
+        begin.insert(begin.begin(),0);
+        scores.push_back(plan.scores[0]);
+        for (int i : index) scores.push_back(plan.scores[i+1]);
+    }
+    void append(const Plan &plan, std::vector<Send> &order) {
+        std::vector<int> address(index.size());
+        const int width=(slots-plan.base)/2;
+        for (int d=0; d+1<int(begin.size()); ++d) {
+            for (int j=begin[d]; j<begin[d+1]; ++j) {
+                const int i=index[j];
+                Send op=plan.sends[plan.prefix+i];
+                if (op.a>=plan.base) op.a=address[op.a-plan.base];
+                op.out=address[i]=plan.base+(d%2)*width+j-begin[d];
+                scores[j+1].a=op.out;
+                order.push_back(op);
+            }
+        }
+    }
+};
+
 template<class T> struct Workspace {
     std::unique_ptr<DeviceBuffer<T>> memory;
     size_t required(size_t bytes) const { return std::max(bytes,memory ? memory->size()*sizeof(T) : 0); }
@@ -230,6 +322,8 @@ template<class T> struct Workspace {
 template<int S> struct Device<S>::State {
     CudaStream stream;
     Workspace<Matrix<S>> matrix, qp;
+    Workspace<Spectrum<S>> spectrum;
+    PrefixCache prefix;
     Workspace<Send> sends;
     Workspace<Score> scores;
     Workspace<Derivative> derivatives;
@@ -263,18 +357,22 @@ template<int S> Device<S>::~Device()=default;
 template<int S>
 bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
                          const std::vector<Matrix<S>> &matrix, const std::vector<Matrix<S>> &qp,
-                         int stride, int samples, size_t version, double *totals, int contrasts) {
+                         int stride, int samples, size_t version, double *totals, int contrasts,
+                         const std::vector<Spectrum<S>> *spectra) {
     State &s=*state;
     auto &stream=s.stream;
     const int rows=plan.rows(), scores=int(plan.scores.size());
     // Reserve model and contrast storage before sizing the arena.
     // A high-water mark from a different plan must not pin its scratch.
     const size_t deltaSize=size_t(contrasts)*s.unique;
-    const size_t qpSize=plan.gradients.empty() ? 0 : qp.size();
+    const size_t matrices=spectra ? spectra->size() : matrix.size();
+    const size_t qpSize=plan.gradients.empty() ? 0 : (spectra ? matrices : qp.size());
+    const size_t spectralBytes=spectra ? matrices*sizeof(Spectrum<S>) : 0;
     const size_t control=plan.sends.size()*sizeof(Send)+plan.scores.size()*sizeof(Score)
                          +plan.gradients.size()*sizeof(Derivative)+size_t(rows)*sizeof(double);
-    const size_t persistent=control+(matrix.size()+qpSize)*sizeof(Matrix<S>)+deltaSize*sizeof(double);
-    const size_t perSite=size_t(plan.slots)*(4*S+4)+rows;
+    const size_t persistent=control+spectralBytes+(matrices+qpSize)*sizeof(Matrix<S>)+deltaSize*sizeof(double);
+    Walks walks(plan);
+    const size_t perSite=size_t(walks.slots)*(4*S+4)+rows;
     auto bytes=[&](size_t w) {
         return (perSite*w+size_t(rows)*((w+group-1)/group))*sizeof(double);
     };
@@ -295,8 +393,8 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     const bool local=plan.branches!=0;
     int fixed=0;
     size_t retained=0;
-    const bool walks=scores>1 && plan.scores[1].d>=0 && plan.prefix;
-    if ((local || walks) && width<samples) {
+
+    if (local && width<samples) {
         for (int w=width; w>=group; w-=group) {
             const size_t extra=size_t(plan.base)*(4*S+4)*w*((samples-1)/w);
             if (bytes(w)+extra*sizeof(double)>available) continue;
@@ -306,30 +404,35 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
             break;
         }
     }
-    size_t entries=size_t(plan.slots)*(4*S+4)*width+retained;
+    size_t entries=size_t(walks.slots)*(4*S+4)*width+retained;
     const size_t rawSize=size_t(rows)*width;
     const size_t partialSize=size_t((width+group-1)/group)*rows;
-    if (control+s.matrix.required(matrix.size()*sizeof(Matrix<S>))+s.qp.required(qpSize*sizeof(Matrix<S>))
+    if (control+s.spectrum.required(spectralBytes)+s.matrix.required(matrices*sizeof(Matrix<S>))+s.qp.required(qpSize*sizeof(Matrix<S>))
         +s.clv.required(entries*sizeof(double))+s.raw.required(rawSize*sizeof(double))
         +s.partial.required(partialSize*sizeof(double))+s.delta.required(deltaSize*sizeof(double))>s.capacity) {
         if (s.qp.required(0)>qpSize*sizeof(Matrix<S>)) s.qp.memory.reset();
-        if (s.matrix.required(0)>matrix.size()*sizeof(Matrix<S>)) s.matrix.memory.reset();
+        if (s.spectrum.required(0)>spectralBytes) s.spectrum.memory.reset();
+        if (s.matrix.required(0)>matrices*sizeof(Matrix<S>)) s.matrix.memory.reset();
         if (s.clv.required(0)>entries*sizeof(double)) s.clv.memory.reset();
         if (s.raw.required(0)>rawSize*sizeof(double)) s.raw.memory.reset();
         if (s.partial.required(0)>partialSize*sizeof(double)) s.partial.memory.reset();
     }
-    const bool reuse=plan.prefix && s.version==version && stride==s.cachedStride &&
+    const bool sameArena=s.version && stride==s.cachedStride &&
                      width==s.cachedWidth && fixed==s.cachedFixed && samples==s.cachedSamples &&
                      s.clv.memory && entries<=s.clv.memory->size();
+    const bool reuse=!plan.order && plan.prefix && s.version==version && sameArena;
     s.version=plan.prefix && (fixed || width>=samples) ? version : 0;
+    if (s.version) s.prefix.update(plan,sameArena);
     s.cachedStride=stride;
     s.cachedWidth=width;
     s.cachedFixed=fixed;
     s.cachedSamples=samples;
-    std::vector<int> depth(plan.slots);
+    std::vector<int> depth(walks.slots);
     std::vector<std::vector<Send>> levels;
-    for (int k=reuse ? plan.prefix : 0; k<int(plan.sends.size()); ++k) {
+    const int endSend=plan.walks ? plan.prefix : int(plan.sends.size());
+    for (int k=reuse ? plan.prefix : 0; k<endSend; ++k) {
         const auto &op=plan.sends[k];
+        if (s.version && plan.order && k<plan.prefix && !s.prefix.dirty[op.out]) continue;
         int h=op.tip>=0 ? 0 : std::max(depth[op.a],op.b<0 ? 0 : depth[op.b]);
         if (h==int(levels.size())) levels.emplace_back();
         levels[h].push_back(op);
@@ -337,22 +440,29 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     }
     std::vector<Send> order;
     for (const auto &level : levels) order.insert(order.end(),level.begin(),level.end());
+    if (plan.walks) walks.append(plan,order);
     const auto *work=s.sends.upload(stream,order);
-    const auto *score=s.scores.upload(stream,plan.scores);
+    const auto *score=s.scores.upload(stream,plan.walks ? walks.scores : plan.scores);
     const auto *deriv=s.derivatives.upload(stream,plan.gradients);
     stream.upload(s.model.data(),&model,1);
     // Tree matrices also survive a change of slab width or stride. Only
     // junction matrices can change within one generation.
-    bool same=s.matrixVersion==version && s.matrix.memory && s.matrix.memory->size()>=matrix.size();
+    const bool same=s.matrixVersion==version && s.matrix.memory && s.matrix.memory->size()>=matrices;
     s.matrixVersion=version;
-    auto *mat=s.matrix.reserve(matrix.size());
-    size_t start=same ? plan.matrices : 0;
-    if (matrix.size()>start) stream.upload(mat+start,matrix.data()+start,matrix.size()-start);
-    Matrix<S> *q=nullptr;
-    if (deriv) {
-        q=s.qp.reserve(qp.size());
-        size_t first=local ? plan.matrices : 0;
-        if (qp.size()>first) stream.upload(q+first,qp.data()+first,qp.size()-first);
+    auto *mat=s.matrix.reserve(matrices);
+    auto *q=s.qp.reserve(qpSize);
+    const size_t start=same && !(spectra && deriv && !local) ? plan.matrices : 0;
+    if (spectra) {
+        if (matrices>start) {
+            auto *e=s.spectrum.reserve(matrices-start);
+            stream.upload(e,spectra->data()+start,matrices-start);
+            expandMatrices<<<dim3(matrices-start,4),S==4 ? 32 : 128,0,stream>>>(
+                s.model.data(),e,mat+start,q ? q+start : nullptr);
+        }
+    } else {
+        if (matrices>start) stream.upload(mat+start,matrix.data()+start,matrices-start);
+        const size_t first=local ? plan.matrices : 0;
+        if (qpSize>first) stream.upload(q+first,qp.data()+first,qpSize-first);
     }
     double *arena=s.clv.reserve(entries);
     const size_t step=size_t(fixed)*(4*S+4)*width;
@@ -371,7 +481,15 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
             propagate<<<grid(strips,level.size()),128,0,stream>>>(b,op,int(level.size()));
             op+=level.size();
         }
-        likelihood<<<grid(strips,scores),128,0,stream>>>(b,score,scores);
+        const int initial=plan.walks ? 1 : scores;
+        likelihood<<<grid(strips,initial),128,0,stream>>>(b,score,initial);
+        for (int i=1; i<int(walks.begin.size()); ++i) {
+            const int first=walks.begin[i-1], count=walks.begin[i]-first;
+            propagate<<<grid(strips,count),128,0,stream>>>(b,op+first,count);
+            Batch<S> layer=b;
+            layer.raw+=size_t(first+1)*b.width;
+            likelihood<<<grid(strips,count),128,0,stream>>>(layer,score+first+1,count);
+        }
         if (deriv)
             differentiate<<<grid(strips,plan.gradients.size()),128,0,stream>>>(b,deriv,scores,int(plan.gradients.size()));
         const int groups=(b.n+group-1)/group;
@@ -383,6 +501,10 @@ bool Device<S>::evaluate(const Plan &plan, const Model<S> &model,
     }
     stream.download(totals,sum,rows);
     stream.wait();
+    if (plan.walks) {
+        std::vector<double> ordered(totals+1,totals+rows);
+        for (int i=0; i<int(walks.index.size()); ++i) totals[1+walks.index[i]]=ordered[i];
+    }
     return true;
 }
 

@@ -5,6 +5,7 @@
 #include "DistanceMatrix.h"
 #include "TransitionMatrix.h"
 #include "HashTable.h"
+#include "GammaTree.h"
 #include "Alignment.h"
 #include <atomic>
 #include <chrono>
@@ -142,6 +143,7 @@ namespace veryfasttree {
         double treeLogLk(double site_loglk[]);
 
         /* Given a topology and branch lengths, estimate rates & recompute profiles */
+        void indexColumns();
         void setMLRates();
 
         double totalLen();
@@ -170,6 +172,7 @@ namespace veryfasttree {
             size_t vectorsSize = 0;
             bool scratch = false; // worker-owned dense storage survives reset() and resizeVector()
 
+            void allocateVectors(size_t n, bool fixed);
             void setVectorSize(size_t n, numeric_t val, bool fixed = true);
 
             void resizeVector(size_t n);
@@ -203,6 +206,7 @@ namespace veryfasttree {
         // pairLogLk and posteriorProfile share rate tables only within a worker.
         struct MLScratch {
             std::vector<int64_t> rateOffsets;
+            std::vector<numeric_t> terms;
             std::vector<numeric_t, typename op_t::Allocator> products;
             std::vector<numeric_t, typename op_t::Allocator> projections;
             std::vector<char> projected;
@@ -389,6 +393,15 @@ namespace veryfasttree {
         ProgressReport &progressReport;
         std::vector<Debug> counters;
         std::vector<std::unique_ptr<MLScratch>> mlWorkers;
+        // Split a streaming row only when each worker has at least a
+        // cache-sized range. Never nest a team inside a subtree worker.
+        bool parallelSites() const {
+            constexpr size_t blockBytes=2<<20;
+            return options.threads>1 && size_t(nPos)*nCodeSize*sizeof(numeric_t)>=
+                   size_t(options.threads)*blockBytes && !omp_in_parallel();
+        }
+        std::vector<double> distanceTerms, distanceWeights;
+        std::unique_ptr<SitePatterns> columns;
         Debug &debug() { return counters[omp_get_thread_num()]; }
         /* The input */
         int64_t nSeqs;
