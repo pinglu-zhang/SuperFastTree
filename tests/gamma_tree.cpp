@@ -1,5 +1,6 @@
 #include "../src/GammaTree.h"
 #include "../src/Knuth.h"
+#include "../src/operations/CudaGamma.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -81,7 +82,46 @@ void checkLargeTree(GammaTree tree) {
     require(std::abs(expected-score)<1e-6,"large-tree JC mixture");
 }
 
+void checkReuse() {
+    const char a[]={1,1,1,127,1,127}, b[]={2,127,2,3,127,3};
+    SitePatterns columns({a,b},6);
+    require(columns.first==std::vector<int>({0,1,3}),"first occurrence order");
+    require(columns.id==std::vector<int>({0,1,0,2,1,2}),"raw site mapping");
+    require(columns.weight==std::vector<int>({2,2,2}),"multiplicity");
+    g4::Plan p;
+    int order[]={0,1,2,3,4};
+    double lengths[]={.1,.2,.3,.4,.5};
+    p.length=lengths;
+    p.order=order;
+    p.alpha=1;
+    p.add(-1,-1,0,0);
+    p.add(-1,-1,1,1);
+    p.add(-1,-1,2,2);
+    p.add(0,1,3);
+    p.add(3,2,4);
+    p.base=p.prefix=p.slots;
+    g4::PrefixCache cache;
+    cache.update(p,false);
+    cache.update(p,true);
+    require(cache.dirty==std::vector<unsigned char>(5,0),"unchanged prefix");
+    lengths[1]=.25;
+    cache.update(p,true);
+    require(cache.dirty==std::vector<unsigned char>({0,1,0,1,1}),"length cone");
+    std::swap(p.sends[3].b,p.sends[4].b);
+    cache.update(p,true);
+    require(cache.dirty==std::vector<unsigned char>({0,0,0,1,1}),"topology cone");
+    p.alpha=.75;
+    cache.update(p,true);
+    require(cache.dirty==std::vector<unsigned char>(5,1),"shape invalidation");
+    p.prefix=3;
+    cache.update(p,true);
+    p.prefix=5;
+    cache.update(p,true);
+    require(cache.dirty==std::vector<unsigned char>({0,0,0,1,1}),"incomplete pass");
+}
+
 int main() {
+    checkReuse();
     // Contrast bands must consume a single bootstrap stream even when
     // a band begins inside a Knuth buffer and spans multiple refills.
     knuth_seed(2026);

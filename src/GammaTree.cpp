@@ -14,6 +14,7 @@
 #include <utility>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <memory>
 #include <string>
@@ -222,31 +223,37 @@ double minimize(Vec &x, int iterations, double tolerance, size_t branches, Objec
     return f;
 }
 
+// Stream two adjacent eight-pattern tiles through the same coefficient
+// loads. Their reductions remain separate, including for strided samples.
+constexpr int widthCPU=2*lanes;
+
 // A matrix row always accumulates states in ascending order. Block the
 // output rows so one vector load feeds independent multiply/add chains.
 template<int S>
-inline void transform(const double (&a)[S][S], const double (&x)[S][lanes],
-                      double (&out)[S][lanes]) {
+inline void transform(const double (&a)[S][S], const double (&x)[S][widthCPU],
+                      double (&out)[S][widthCPU]) {
 #if defined(__AVX512F__)
     for (int i=0; i<S; i+=4) {
-        __m512d y0=_mm512_setzero_pd(), y1=y0, y2=y0, y3=y0;
+        __m512d lo[4]={}, hi[4]={};
         for (int k=0; k<S; ++k) {
-            const __m512d v=_mm512_load_pd(x[k]);
-            y0=_mm512_add_pd(y0,_mm512_mul_pd(v,_mm512_set1_pd(a[i][k])));
-            y1=_mm512_add_pd(y1,_mm512_mul_pd(v,_mm512_set1_pd(a[i+1][k])));
-            y2=_mm512_add_pd(y2,_mm512_mul_pd(v,_mm512_set1_pd(a[i+2][k])));
-            y3=_mm512_add_pd(y3,_mm512_mul_pd(v,_mm512_set1_pd(a[i+3][k])));
+            const __m512d x0=_mm512_load_pd(x[k]), x1=_mm512_load_pd(x[k]+8);
+            #pragma GCC unroll 4
+            for (int r=0; r<4; ++r) {
+                const auto v=_mm512_set1_pd(a[i+r][k]);
+                lo[r]=_mm512_add_pd(lo[r],_mm512_mul_pd(v,x0));
+                hi[r]=_mm512_add_pd(hi[r],_mm512_mul_pd(v,x1));
+            }
         }
-        _mm512_store_pd(out[i],y0);
-        _mm512_store_pd(out[i+1],y1);
-        _mm512_store_pd(out[i+2],y2);
-        _mm512_store_pd(out[i+3],y3);
+        for (int r=0; r<4; ++r) {
+            _mm512_store_pd(out[i+r],lo[r]);
+            _mm512_store_pd(out[i+r]+8,hi[r]);
+        }
     }
 #elif defined(__AVX2__)
-    for (int i=0; i<S; i+=4) {
+    for (int h=0; h<widthCPU; h+=8) for (int i=0; i<S; i+=4) {
         __m256d lo[4]={}, hi[4]={};
         for (int k=0; k<S; ++k) {
-            const __m256d x0=_mm256_load_pd(x[k]), x1=_mm256_load_pd(x[k]+4);
+            const __m256d x0=_mm256_load_pd(x[k]+h), x1=_mm256_load_pd(x[k]+h+4);
             for (int r=0; r<4; ++r) {
                 const __m256d v=_mm256_set1_pd(a[i+r][k]);
                 lo[r]=_mm256_add_pd(lo[r],_mm256_mul_pd(v,x0));
@@ -254,18 +261,18 @@ inline void transform(const double (&a)[S][S], const double (&x)[S][lanes],
             }
         }
         for (int r=0; r<4; ++r) {
-            _mm256_store_pd(out[i+r],lo[r]);
-            _mm256_store_pd(out[i+r]+4,hi[r]);
+            _mm256_store_pd(out[i+r]+h,lo[r]);
+            _mm256_store_pd(out[i+r]+h+4,hi[r]);
         }
     }
 #else
     for (int i=0; i<S; ++i) {
-        alignas(64) double y[lanes]={};
+        alignas(64) double y[widthCPU]={};
         for (int k=0; k<S; ++k) {
             #pragma omp simd
-            for (int j=0; j<lanes; ++j) y[j]+=a[i][k]*x[k][j];
+            for (int j=0; j<widthCPU; ++j) y[j]+=a[i][k]*x[k][j];
         }
-        std::copy_n(y,lanes,out[i]);
+        std::copy_n(y,widthCPU,out[i]);
     }
 #endif
 }
@@ -273,21 +280,32 @@ inline void transform(const double (&a)[S][S], const double (&x)[S][lanes],
 // A missing observation contributes one at a tip and zero to its derivative.
 template<int S>
 inline void columns(const unsigned char *code, const double (&p)[S][S],
-                    double missing, double (&out)[S][lanes]) {
+                    double missing, double (&out)[S][widthCPU]) {
 #ifdef __AVX512F__
-    const __m256i index=_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code)));
-    const __mmask8 mask=_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(S),index)));
-    for (int i=0; i<S; ++i)
-        _mm512_store_pd(out[i],_mm512_mask_i32gather_pd(_mm512_set1_pd(missing),mask,index,p[i],8));
+    for (int h=0; h<widthCPU; h+=8) {
+        const __m256i index=_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(code+h)));
+        const __mmask8 mask=_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(S),index)));
+        for (int i=0; i<S; ++i)
+            _mm512_store_pd(out[i]+h,_mm512_mask_i32gather_pd(_mm512_set1_pd(missing),mask,index,p[i],8));
+    }
+#elif defined(__AVX2__)
+    for (int h=0; h<widthCPU; h+=4) {
+        uint32_t four;
+        std::memcpy(&four,code+h,sizeof(four));
+        const __m128i index=_mm_cvtepu8_epi32(_mm_cvtsi32_si128(four));
+        const auto mask=_mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_cmpgt_epi32(_mm_set1_epi32(S),index)));
+        for (int i=0; i<S; ++i)
+            _mm256_store_pd(out[i]+h,_mm256_mask_i32gather_pd(_mm256_set1_pd(missing),p[i],index,mask,8));
+    }
 #else
     for (int i=0; i<S; ++i)
-        for (int j=0; j<lanes; ++j) out[i][j]=code[j]<S ? p[i][code[j]] : missing;
+        for (int j=0; j<widthCPU; ++j) out[i][j]=code[j]<S ? p[i][code[j]] : missing;
 #endif
 }
 
 template<int S> struct Message {
-    alignas(64) double v[4][S][lanes];
-    int exponent[4][lanes];
+    alignas(64) double v[4][S][widthCPU];
+    int exponent[4][widthCPU];
 
     // Every producer writes all lanes, including the padding of the last
     // tile. Avoid clearing a multi-gigabyte arena on the allocating thread.
@@ -295,31 +313,31 @@ template<int S> struct Message {
 
     void product(const Message &a, const Message &b) {
         for (int c=0; c<4; ++c) {
-            for (int j=0; j<lanes; ++j) exponent[c][j]=a.exponent[c][j]+b.exponent[c][j];
+            for (int j=0; j<widthCPU; ++j) exponent[c][j]=a.exponent[c][j]+b.exponent[c][j];
             for (int k=0; k<S; ++k)
-                for (int j=0; j<lanes; ++j) v[c][k][j]=a.v[c][k][j]*b.v[c][k][j];
+                for (int j=0; j<widthCPU; ++j) v[c][k][j]=a.v[c][k][j]*b.v[c][k][j];
         }
     }
 
     void tip(const unsigned char *row, const Matrix<S> &p) {
-        for (auto &e : exponent) std::fill_n(e, lanes, 0);
+        for (auto &e : exponent) std::fill_n(e, widthCPU, 0);
         for (int c=0; c<4; ++c) columns(row,p.a[c],1.,v[c]);
     }
-    // Evaluate P(t) (A .* B) for eight patterns. Each lane is a separate
+    // Evaluate P(t) (A .* B) for adjacent tiles. Each lane is a separate
     // pattern, so changing SIMD width cannot reassociate a state sum.
     void send(const Message &a, const Message *b, const Matrix<S> &p) {
         for (int c = 0; c < 4; ++c) {
-            alignas(64) double product[S][lanes];
+            alignas(64) double product[S][widthCPU];
             for (int k = 0; k < S; ++k)
-                for (int j = 0; j < lanes; ++j)
+                for (int j = 0; j < widthCPU; ++j)
                     product[k][j] = a.v[c][k][j] * (b ? b->v[c][k][j] : 1);
             transform(p.a[c],product,v[c]);
-            alignas(64) double hi[lanes]={};
+            alignas(64) double hi[widthCPU]={};
             for (int i=0; i<S; ++i) {
                 #pragma omp simd simdlen(8)
-                for (int j=0; j<lanes; ++j) hi[j]=std::max(hi[j],v[c][i][j]);
+                for (int j=0; j<widthCPU; ++j) hi[j]=std::max(hi[j],v[c][i][j]);
             }
-            for (int j=0; j<lanes; ++j) {
+            for (int j=0; j<widthCPU; ++j) {
                 int e=shifts(hi[j]);
                 exponent[c][j]=a.exponent[c][j]+(b ? b->exponent[c][j] : 0)+e;
                 if (e)
@@ -627,37 +645,39 @@ template<int S> class Search {
     }
 
     struct Mixture {
-        alignas(32) int common[lanes];
-        alignas(64) double weight[4][lanes];
+        alignas(32) int common[widthCPU];
+        alignas(64) double weight[4][widthCPU];
         Mixture(const M &a, const M &b, const M &c, const M *d=nullptr) {
 #ifdef __AVX2__
-            __m256i e[4];
-            for (int r=0; r<4; ++r) {
-                auto read=[&](const M &x) {
-                    return _mm256_load_si256(reinterpret_cast<const __m256i *>(x.exponent[r]));
-                };
-                e[r]=_mm256_add_epi32(_mm256_add_epi32(read(a),read(b)),read(c));
-                if (d) e[r]=_mm256_add_epi32(e[r],read(*d));
-            }
-            const auto lo=_mm256_min_epi32(_mm256_min_epi32(e[0],e[1]),_mm256_min_epi32(e[2],e[3]));
-            _mm256_store_si256(reinterpret_cast<__m256i *>(common),lo);
-            for (int r=0; r<4; ++r) {
-                auto exponent=_mm256_add_epi32(_mm256_set1_epi32(1023),
-                    _mm256_mullo_epi32(_mm256_sub_epi32(lo,e[r]),_mm256_set1_epi32(scaleBits)));
-                exponent=_mm256_max_epi32(exponent,_mm256_setzero_si256());
+            for (int h=0; h<widthCPU; h+=8) {
+                __m256i e[4];
+                for (int r=0; r<4; ++r) {
+                    auto read=[&](const M &x) {
+                        return _mm256_load_si256(reinterpret_cast<const __m256i *>(x.exponent[r]+h));
+                    };
+                    e[r]=_mm256_add_epi32(_mm256_add_epi32(read(a),read(b)),read(c));
+                    if (d) e[r]=_mm256_add_epi32(e[r],read(*d));
+                }
+                const auto lo=_mm256_min_epi32(_mm256_min_epi32(e[0],e[1]),_mm256_min_epi32(e[2],e[3]));
+                _mm256_store_si256(reinterpret_cast<__m256i *>(common+h),lo);
+                for (int r=0; r<4; ++r) {
+                    auto exponent=_mm256_add_epi32(_mm256_set1_epi32(1023),
+                        _mm256_mullo_epi32(_mm256_sub_epi32(lo,e[r]),_mm256_set1_epi32(scaleBits)));
+                    exponent=_mm256_max_epi32(exponent,_mm256_setzero_si256());
 #ifdef __AVX512F__
-                _mm512_store_pd(weight[r],_mm512_castsi512_pd(_mm512_slli_epi64(
-                    _mm512_cvtepu32_epi64(exponent),52)));
+                    _mm512_store_pd(weight[r]+h,_mm512_castsi512_pd(_mm512_slli_epi64(
+                        _mm512_cvtepu32_epi64(exponent),52)));
 #else
-                auto store=[](double *out,__m128i x) {
-                    _mm256_store_pd(out,_mm256_castsi256_pd(_mm256_slli_epi64(_mm256_cvtepu32_epi64(x),52)));
-                };
-                store(weight[r],_mm256_castsi256_si128(exponent));
-                store(weight[r]+4,_mm256_extracti128_si256(exponent,1));
+                    auto store=[](double *out,__m128i x) {
+                        _mm256_store_pd(out,_mm256_castsi256_pd(_mm256_slli_epi64(_mm256_cvtepu32_epi64(x),52)));
+                    };
+                    store(weight[r]+h,_mm256_castsi256_si128(exponent));
+                    store(weight[r]+h+4,_mm256_extracti128_si256(exponent,1));
 #endif
+                }
             }
 #else
-            for (int j=0; j<lanes; ++j) {
+            for (int j=0; j<widthCPU; ++j) {
                 int exp[4];
                 for (int r=0; r<4; ++r)
                     exp[r]=a.exponent[r][j]+b.exponent[r][j]+c.exponent[r][j]+
@@ -671,15 +691,15 @@ template<int S> class Search {
 
     void scores(const M &a, const M &b, const M &c, const M *d, double *out) const {
         Mixture mix(a,b,c,d);
-        alignas(64) double sum[lanes] = {};
+        alignas(64) double sum[widthCPU] = {};
         for (int r=0; r<4; ++r)
             for (int i=0; i<S; ++i) {
                 #pragma omp simd simdlen(8)
-                for (int j=0; j<lanes; ++j)
+                for (int j=0; j<widthCPU; ++j)
                     sum[j] += kernel.pi[i]*a.v[r][i][j]*b.v[r][i][j]*c.v[r][i][j]*
                               (d ? d->v[r][i][j] : 1)*mix.weight[r][j];
             }
-        for (int j=0; j<lanes; ++j)
+        for (int j=0; j<widthCPU; ++j)
             out[j] = deterministic_log(0.25*sum[j]) - logScale*mix.common[j];
     }
 
@@ -689,29 +709,39 @@ template<int S> class Search {
         M &operator[](int i) const { return i<fixed ? base[i] : scratch[i-fixed]; }
     };
 
-    void gradient(const Derivative &op, Messages m, int p, double *out, double *shape) const {
+    const unsigned char *tipCodes(int tip, int p, int stride, unsigned char *buffer) const {
+        const auto *row=patterns.code[tip].data()+p;
+        if (stride==1 && p+lanes<unique) return row;
+        std::copy_n(row,lanes,buffer);
+        if (p+stride*lanes<unique) std::copy_n(row+stride*lanes,lanes,buffer+lanes);
+        else std::fill_n(buffer+lanes,lanes,127);
+        return buffer;
+    }
+
+    void gradient(const Derivative &op, Messages m, int p, int stride, double *out, double *shape) const {
         const M &a=m[op.a], &b=m[op.b], &d=m[op.c];
         Mixture mix(a,b,d);
-        alignas(64) double den[lanes]={}, num[lanes]={}, da[lanes]={};
-        const unsigned char *code = op.tip < 0 ? nullptr : patterns.code[op.tip].data()+p;
+        alignas(64) double den[widthCPU]={}, num[widthCPU]={}, da[widthCPU]={};
+        unsigned char buffer[widthCPU];
+        const auto *code=op.tip<0 ? nullptr : tipCodes(op.tip,p,stride,buffer);
         for (int c=0; c<4; ++c) {
-            alignas(64) double g[lanes]={}, change[S][lanes];
+            alignas(64) double g[widthCPU]={}, change[S][widthCPU];
             if (code) columns(code,derivative[op.matrix].a[c],0.,change);
             else transform(kernel.q,a.v[c],change);
             for (int i=0; i<S; ++i) {
                 #pragma omp simd simdlen(8)
-                for (int j=0; j<lanes; ++j) {
+                for (int j=0; j<widthCPU; ++j) {
                     const double rest = kernel.pi[i]*b.v[c][i][j]*d.v[c][i][j];
                     den[j] += a.v[c][i][j]*rest*mix.weight[c][j];
                     g[j] += change[i][j]*rest;
                 }
             }
-            for (int j=0; j<lanes; ++j) {
+            for (int j=0; j<widthCPU; ++j) {
                 num[j] += rates[c]*g[j]*mix.weight[c][j];
                 da[j] += dr[c]*g[j]*mix.weight[c][j];
             }
         }
-        for (int j=0; j<lanes; ++j) {
+        for (int j=0; j<widthCPU; ++j) {
             out[j] = num[j]/den[j];
             shape[j] = da[j]/den[j];
         }
@@ -722,7 +752,7 @@ template<int S> class Search {
     void cpu(const Plan &plan, int stride, int samples, double *partial, double *delta) {
         const int threads=omp_get_max_threads();
         const int blocks = (samples+group-1)/group;
-        const size_t entries = size_t(plan.base)*((samples+lanes-1)/lanes);
+        const size_t entries = size_t(plan.base)*((samples+widthCPU-1)/widthCPU);
         const size_t budget=size_t(plan.branches ? 16 : 2)<<30;
         const bool keep = entries && entries*sizeof(M)<=budget;
         const bool reuse = keep && !plan.order && cached==version && cachedStride==stride;
@@ -734,26 +764,27 @@ template<int S> class Search {
         }
         // Distribute individual tiles when a partial team would dominate
         // the last group. Fold them into groups in pattern order below.
-        const int grain = blocks%threads && blocks<8*threads ? lanes : group;
+        const int grain = blocks%threads && blocks<8*threads ? widthCPU : group;
         const int tasks = (samples+grain-1)/grain;
-        Vec scratch(grain==lanes ? size_t(tasks)*plan.rows() : 0);
+        Vec scratch(grain==widthCPU ? size_t(tasks)*2*plan.rows() : 0);
         const CpuProgram program(plan,keep ? plan.base : 0,reuse,prefix);
         workers.resize(threads);
         #pragma omp parallel if(tasks>1) num_threads(threads)
         {
-            Vec local(plan.rows());
+            unsigned char buffer[widthCPU];
             Storage &temp=workers[omp_get_thread_num()];
             int slots=program.slots;
             if (int(temp.size())<slots) Storage(slots).swap(temp);
             #pragma omp for schedule(static)
             for (int task=0; task<tasks; ++task) {
-                double *row = (grain==lanes ? scratch.data() : partial) + size_t(task)*plan.rows();
-                for (int pos=task*grain; pos<std::min(samples,(task+1)*grain); pos+=lanes) {
+                double *row = grain==widthCPU ? scratch.data()+size_t(task)*2*plan.rows()
+                                                : partial+size_t(task)*plan.rows();
+                for (int pos=task*grain; pos<std::min(samples,(task+1)*grain); pos+=widthCPU) {
                     const int p=pos*stride;
-                    M *base=keep ? cache.data()+size_t(pos/lanes)*plan.base : nullptr;
+                    M *base=keep ? cache.data()+size_t(pos/widthCPU)*plan.base : nullptr;
                     Messages m{base,temp.data(),keep ? plan.base : 0};
-                    double root[lanes]={}, value[lanes], da[lanes];
-                    std::fill(local.begin(),local.end(),0.);
+                    double root[widthCPU]={}, value[widthCPU], da[widthCPU];
+
                     int sent=0;
                     for (const auto &action : program.rows) {
                         while (sent<action.end) {
@@ -761,33 +792,38 @@ template<int S> class Search {
                             if (op.matrix<0)
                                 m[op.out].product(m[op.a],m[op.b]);
                             else if (op.tip>=0)
-                                m[op.out].tip(patterns.code[op.tip].data()+p,transition[op.matrix]);
+                                m[op.out].tip(tipCodes(op.tip,p,stride,buffer),transition[op.matrix]);
                             else m[op.out].send(m[op.a],op.b<0 ? nullptr : &m[op.b],transition[op.matrix]);
                         }
                         int k=action.index;
                         if (k<int(program.scores.size())) {
                             const Score &s=program.scores[k];
                             scores(m[s.a],m[s.b],m[s.c],s.d<0 ? nullptr : &m[s.d],value);
-                            if (!k) std::copy_n(value,lanes,root);
-                            for (int j=0; j<lanes && pos+j<samples; ++j) {
-                                double v=k ? value[j]-root[j] : value[j];
-                                local[k]+=v*patterns.weight[p+j];
-                                if (delta && k) delta[size_t(k-1)*unique+p+j]=v;
-                            }
+                            if (!k) std::copy_n(value,widthCPU,root);
                         } else {
-                            gradient(program.gradients[(k-program.scores.size())/2],m,p,value,da);
-                            for (int j=0; j<lanes && pos+j<samples; ++j) {
-                                local[k]+=value[j]*patterns.weight[p+j];
-                                local[k+1]+=da[j]*patterns.weight[p+j];
+                            gradient(program.gradients[(k-program.scores.size())/2],m,p,stride,value,da);
+                        }
+                        const bool score=k<int(program.scores.size());
+                        for (int h=0; h<widthCPU && pos+h<samples; h+=lanes) {
+                            const int offset=p+h*stride;
+                            const int count=std::min(lanes,samples-pos-h);
+                            double sum=0., shape=0.;
+                            for (int j=0; j<count; ++j) {
+                                const double v=score && k ? value[h+j]-root[h+j] : value[h+j];
+                                sum+=v*patterns.weight[offset+j];
+                                if (!score) shape+=da[h+j]*patterns.weight[offset+j];
+                                else if (delta && k) delta[size_t(k-1)*unique+offset+j]=v;
                             }
+                            auto *slot=row+(h && grain==widthCPU ? plan.rows() : 0);
+                            slot[k]+=sum;
+                            if (!score) slot[k+1]+=shape;
                         }
                     }
-                    for (int j=0; j<plan.rows(); ++j) row[j]+=local[j];
                 }
             }
         }
-        if (grain==lanes)
-            for (int i=0; i<tasks; ++i)
+        if (grain==widthCPU)
+            for (int i=0; i<(samples+lanes-1)/lanes; ++i)
                 for (int k=0; k<plan.rows(); ++k)
                     partial[size_t(i*lanes/group)*plan.rows()+k]+=scratch[size_t(i)*plan.rows()+k];
     }
