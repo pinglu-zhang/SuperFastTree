@@ -37,10 +37,23 @@ double lowerGamma(double a, double x) {
     return sum * std::exp(a * std::log(x) - x - std::lgamma(a + 1));
 }
 
+// Asymptotic complexity budgets that schedule G4 search stages purely from
+// problem dimensions (tips, unique site patterns, alphabet size S), independent
+// of hardware backend, thread count, or available memory.
+constexpr double kExhaustiveWalkWorkBudget = 4e9;   // O(N^3 * S^2) exhaustive SPR walk budget
+constexpr double kBioNJStartWorkBudget     = 4e8;   // O(N^2 * S^2) pairwise ML-distance BioNJ budget
+constexpr double kPerturbationWorkBudget   = 4e7;   // O(N * U * S^2) perturbation restart budget
+constexpr int    kMinPilotPatterns         = 4096;
+constexpr int    kPilotPatternBudget       = 131072;
+constexpr int    kFiveBranchPatternBudget  = 196608;
+constexpr int    kPolishPatternBudget      = 65536;
+constexpr int    kScreenPatternBudget      = 8192;
+constexpr double kMinLogLkGain             = 0.001;
+
 // The cubic joining budget also bounds exhaustive two-sided SPR walks.
 // This only schedules the walk. Every tree is fitted and scored with G4.
 bool exhaustiveWalks(int tips, int states) {
-    return tips<=int(std::cbrt(4e9/(states*states)));
+    return tips<=int(std::cbrt(kExhaustiveWalkWorkBudget/(states*states)));
 }
 }
 
@@ -1459,8 +1472,9 @@ template<int S> class Search {
         // walks so one prefix serves many cuts for every tile. Complete
         // walks keep the original deterministic shortlist boundaries.
         // Keep sampled walk descriptors within a bounded working set.
-        // CUDA recycles adjacent depths. Host partial rows also need one
-        // double per independent reduction task.
+        // CUDA recycles adjacent depths; host partial rows also allocate one
+        // double per reduction task. Because flush() maintains the top-K
+        // candidates associatively, batch size only bounds host working memory.
         const int tasks=(samplesFor(stride)+lanes-1)/lanes;
         const size_t row=sizeof(Visit)+sizeof(Send)+sizeof(Score)+sizeof(int);
         const size_t cost=row+(model.cuda ? 0 : sizeof(double)*tasks);
@@ -1723,7 +1737,7 @@ template<int S> class Search {
             plan.gradients.push_back({h+4,h,h+1,base+4,-1});
             plan.scores.push_back({h+4,h,h+1,-1});
         }
-        int local=std::max(stride,thin(std::max(4096,(fine ? 4 : 1)*196608/width)));
+        int local=std::max(stride,thin(std::max(kMinPilotPatterns,(fine ? 4 : 1)*kFiveBranchPatternBudget/width)));
         Vec bias;
         if (local!=stride) {
             // A pilot sample has a nonzero score even at the full-data
@@ -1746,7 +1760,7 @@ template<int S> class Search {
         std::stable_sort(order.begin(),order.end(),[&](int a,int b){return gain[a]>gain[b];});
         std::vector<bool> busy(tree.mate.size()/3);
         for (int j : order) {
-            if (gain[j]<=.001) break;
+            if (gain[j]<=kMinLogLkGain) break;
             auto q=quartet(picks[j]);
             bool conflict=false;
             for (int e : q) conflict|=busy[e/3] || busy[tree.mate[e]/3];
@@ -1791,7 +1805,7 @@ template<int S> class Search {
             tree.orient();
             prepare();
             double value=evaluate(pruning(false),stride)[0];
-            if (value>current+0.001) {
+            if (value>current+kMinLogLkGain) {
                 current=value;
                 return true;
             }
@@ -1805,7 +1819,7 @@ template<int S> class Search {
         std::vector<int> order;
         for (int k=0; k<int(tree.order.size()); ++k) if (tree.order[k]/3>=tree.tips) {
             int pick=2*k+(nni[2*k+1]>nni[2*k]);
-            if (!uphill || nni[pick]>.001) order.push_back(pick);
+            if (!uphill || nni[pick]>kMinLogLkGain) order.push_back(pick);
         }
         std::stable_sort(order.begin(),order.end(),[&](int a,int b){return nni[a]>nni[b];});
         std::vector<bool> busy(tree.mate.size()/3);
@@ -1827,11 +1841,11 @@ template<int S> class Search {
         // A larger sample on later partitions reduces the chance that
         // short or sparsely covered moves are missed on every pass.
         const bool sampled=!exhaustiveWalks(tree.tips,S);
-        const int target=std::max(sampled ? 256*(number+1) : 128,8192/width);
+        const int target=std::max(sampled ? 256*(number+1) : 128,kScreenPatternBudget/width);
         const int screenStride=std::max(stride,thin(target));
         auto moves=screen(nni,radius,screenStride,number);
         if (moves.empty()) return false;
-        int local=std::max(stride,thin(std::max(1024,65536/width)));
+        int local=std::max(stride,thin(std::max(1024,kPolishPatternBudget/width)));
         polish(moves,local,5);
         if (local!=stride) {
             int keep=std::max(2*width,tree.tips/8);
@@ -1842,7 +1856,7 @@ template<int S> class Search {
         std::vector<bool> busy(tree.mate.size()/3);
         for (int k=0; k<int(moves.size()); ++k) {
             const Move &m=moves[k];
-            if (m.gain<=.001) break;
+            if (m.gain<=kMinLogLkGain) break;
             std::vector<int> nodes{m.q/3,tree.mate[m.q]/3,tree.mate[next(m.q)]/3,
                                    tree.mate[prev(m.q)]/3,tree.mate[m.path.back()]/3};
             for (int i : m.path) nodes.push_back(i/3);
@@ -2004,12 +2018,12 @@ template<int S> class Search {
     double completeSearch(int rounds, int radius) {
         int n=tree.tips;
         const double work=double(n)*unique*S*S;
-        const int trials=std::min(3,int(std::ceil(std::sqrt(4e7/work))));
-        const int pilot=thin(std::max(4096,int(131072/std::sqrt(n))));
+        const int trials=std::min(3,int(std::ceil(std::sqrt(kPerturbationWorkBudget/work))));
+        const int pilot=thin(std::max(kMinPilotPatterns,int(kPilotPatternBudget/std::sqrt(n))));
         int sweeps=radius && rounds ? std::min(rounds,2+trials) : 0;
         double current=fit(9,.01,pilot);
         log << "G4 initial LogLk " << current << " alpha " << alpha << " stride " << pilot << std::endl;
-        if (sweeps && double(n)*n<=4e8/(S*S)) {
+        if (sweeps && double(n)*n<=kBioNJStartWorkBudget/(S*S)) {
             Tree old=tree;
             double shape=alpha;
             tree=distanceStart();
@@ -2045,7 +2059,7 @@ template<int S> class Search {
                 }
                 // Exchange breadth for depth before declaring a local
                 // optimum on a pilot-ranked set of alternative splits.
-                if (thin(std::max(4096,196608/int(std::ceil(std::sqrt(n)))))==1 ||
+                if (thin(std::max(kMinPilotPatterns,kFiveBranchPatternBudget/int(std::ceil(std::sqrt(n)))))==1 ||
                     !refineSplits(current,1,true)) break;
             }
             log << "G4 five-branch NNI LogLk " << current << std::endl;
@@ -2060,7 +2074,7 @@ template<int S> class Search {
             other=climb(other,1,std::min(4,rounds),1,radius);
             other=fit(2,.01);
             log << "G4 perturbation " << t+1 << " LogLk " << other << std::endl;
-            if (other>current+.001) current=other;
+            if (other>current+kMinLogLkGain) current=other;
             else {
                 tree=std::move(saved);
                 alpha=shape;

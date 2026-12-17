@@ -139,12 +139,11 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     dist_description << "  Default: For protein sequences, log-corrected distances and an" << std::endl;
     dist_description << "    amino acid dissimilarity matrix derived from BLOSUM45" << std::endl;
     dist_description << "  or for nucleotide sequences, Jukes-Cantor distances" << std::endl;
-    dist_description << "  To specify a different matrix, use -matrix FilePrefix or -nomatri" << std::endl;
+    dist_description << "  To specify a different matrix, use -matrix FilePrefix or -nomatrix" << std::endl;
     dist_description << "  Use -rawdist to turn the log-correction off" << std::endl;
     dist_description << "  or to use %different instead of Jukes-Cantor" << std::endl;
     dist_description << "  (These options affect minimum-evolution computations only;" << std::endl;
-    dist_description << "  use -trans to affect maximum-likelihoood computations)" << std::endl;
-    dist_description << "    or for nucleotide sequences, Jukes-Cantor distances" << std::endl;
+    dist_description << "  use -trans to affect maximum-likelihood computations)" << std::endl;
 
     auto dist = dist_description.str();
 
@@ -158,8 +157,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
             check(isNotEmpty)->group(dist);
 
     app.add_flag_function("-nomatrix", [&options](size_t) { options.useMatrix = false; },
-                          "use %different as the uncorrected distance")->type_name("file")->check(
-            isNotEmpty)->group(dist);
+                          "use %different as the uncorrected distance")->group(dist);
 
 
     app.add_option("-pseudo", [&args, &options](CLI::results_t in) {
@@ -192,8 +190,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_flag_function("-noml", [&options](size_t) {
                               options.MLnni = 0;
                           },
-                          "to turn off both min-evo NNIs and SPRs (useful if refining an approximately "
-                          "maximum-likelihood tree with further NNIs)")->group(topo);
+                          "to turn off maximum-likelihood")->group(topo);
 
     app.add_option("-sprlength", options.maxSPRLength, "set the maximum length of a SPR move (default 10 for ME, adaptive for Gamma4)")->
             group(topo);
@@ -220,7 +217,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_flag_function("-slownni", [&options](size_t) {
                               options.fastNNI = false;
                           },
-                          "to optimize branch lengths without ML NNIs")->group(topo);
+                          "to turn off heuristics to avoid constant subtrees")->group(topo);
 
 
     auto model = "Maximum likelihood model options";
@@ -306,7 +303,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
                               options.spr = 0;
                               options.nni = 0;
                           },
-                          "to compute minimum-evolution bootstrap supports")->group(support);
+                          "to turn off minimum-evolution NNIs and SPRs")->group(support);
 
     app.add_flag_function("-nosupport", [&options](size_t) {
         options.nBootstrap = 0;

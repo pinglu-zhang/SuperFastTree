@@ -3524,8 +3524,10 @@ AbsNeighbourJoining(void)::fastNJ() {
     if (m > 0) {
         tophits = make_unique2<TopHits>(options, maxnodes, m);
 #if USE_CUDA
+        // Amortize device upload and kernel launch overhead over enough taxa.
+        constexpr int64_t kMinCudaJoiningSeqs = 200;
         if (options.extension == "CUDA" && options.doublePrecision && options.nCodes == 20 &&
-            nSeqs >= 200 && distanceMatrix && !options.diskComputing && !options.fastest) {
+            nSeqs >= kMinCudaJoiningSeqs && distanceMatrix && !options.diskComputing && !options.fastest) {
             std::vector<const char *> leaves(nSeqs);
             for (int i = 0; i < nSeqs; ++i) leaves[i] = profiles[i].codes;
             gpu.reset(new CudaJoining(nSeqs, nPos, m, cudaDistanceMatrix(), leaves));
@@ -6195,7 +6197,7 @@ AbsNeighbourJoining(inline double)::traverseTreeLogLk(int64_t node, double *site
 
 AbsNeighbourJoining(double)::treeLogLk(double site_loglk[]) {
 #if USE_CUDA
-    if (deviceML && !site_loglk && 40 * rates.rates.size() <= 6144) {
+    if (deviceML && !site_loglk && rates.rates.size() <= CudaQuartets::maxRateCategories) {
         const std::vector<double> cat(rates.rates.begin(), rates.rates.end());
         return likelihood->logLikelihood(cudaBranches(), cat.data(), cat.size(), rates.ratecat.data());
     }
@@ -8651,7 +8653,7 @@ AbsNeighbourJoining(void)::testSplitsML(SplitCount &splitcount) {
         gpuSupport.reset(new CudaSupport(bootCounts.data(), nPos, options.nBootstrap, capacity));
         // Only the two rate tables must fit in shared memory.
         if (sizeof(numeric_t) == sizeof(double) && options.nCodes == 20 && transmat && !options.fastexp
-            && nCons == 0 && options.verbose <= 1 && 40 * rates.rates.size() <= 6144) {
+            && nCons == 0 && options.verbose <= 1 && rates.rates.size() <= CudaQuartets::maxRateCategories) {
             // Smaller-first traversal carries at most one unfinished sibling
             // per bit of the subtree size across a batch boundary.
             const int upCapacity = capacity + 8 * sizeof(total);

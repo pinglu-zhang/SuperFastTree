@@ -53,13 +53,14 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
                                       bool ml, std::vector<NNIStats> *stats, int64_t &done,
                                       int64_t &changes, double &maxDelta) {
     const bool nni = stats != nullptr;
+    // Keep verbose > 1 on the CPU path so detailed per-operation counters stay exact.
     if (options.extension != "CUDA" || sizeof(numeric_t) != sizeof(double) || nCons ||
         options.nCodes != 20 || options.diskComputing || options.verbose > 1 ||
         options.slow || cuts.empty()) return false;
     // The frontier is fixed by the topology, independent of OpenMP.
     if (cuts.size() < 16) return false;
     if (ml) {
-        if (!transmat || options.fastexp || 40 * rates.rates.size() > 6144) return false;
+        if (!transmat || options.fastexp || rates.rates.size() > CudaQuartets::maxRateCategories) return false;
         // An off-device CAT tail is already mapped into host memory.
         // Stream independent cuts through the available quartet scratch.
         // The collar stays frozen across batches just as in one wide wave.
@@ -118,11 +119,12 @@ AbsNeighbourJoining(bool)::cudaWaves(const std::vector<int64_t> &cuts, std::vect
     std::vector<int> owned, missing;
     std::vector<ibool> seen(maxnode);
     const int workers = options.threads - 1;
-    // A device NNI wave runs up to three topology trials, while the
-    // host can stop individual trials early. Give the GPU less work in
-    // these passes than in the regular length sweeps. The weights are
-    // throughput estimates in host workers, measured on fixed cuts.
-    const int deviceWorkers = nni ? 4 : 12;
+    // Balance host and device work across independent cuts: NNI evaluates up to
+    // three trial topologies per wave on GPU while CPU workers can exit early,
+    // so device work is weighted conservatively relative to regular length sweeps.
+    constexpr int kDeviceNniWorkerEquiv = 4;
+    constexpr int kDeviceLenWorkerEquiv = 12;
+    const int deviceWorkers = nni ? kDeviceNniWorkerEquiv : kDeviceLenWorkerEquiv;
     const int64_t target = nSeqs * workers / (workers + deviceWorkers);
     int count = 0;
     while (count + 1 < int(cuts.size()) && int64_t(owned.size()) < target) {
