@@ -54,6 +54,15 @@ int verify(size_t profileBytes) {
     CudaLikelihood engine(n, sites, cats, minimum, model, codes, profileBytes);
     std::vector<double> output(cats * sites);
     engine.sweep(branches, rates, cats, output.data());
+    // Use a nonconsecutive slice that crosses a tile and ends on a
+    // partial block. Every retained uniform-rate score must be identical.
+    std::vector<int> first;
+    for (int i=0; i<sites; ++i) if (i%3!=1) first.push_back(i);
+    std::vector<double> compact(first.size()*cats);
+    engine.sweep(branches,rates,cats,compact.data(),first);
+    for (int c=0; c<cats; ++c)
+        for (size_t j=0; j<first.size(); ++j)
+            compare(output[c*sites+first[j]],compact[c*first.size()+j],c,first[j],0);
     int64_t category[sites];
     for (auto &index : category) index = rng() % cats;
     if (!engine.recompute(branches, rates, cats, category)) return 1;

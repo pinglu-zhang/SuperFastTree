@@ -53,6 +53,61 @@ template<int S> void check(int width) {
     plan.add(3,1,4);
     plan.scores={{0,1,2,-1},{3,1,2,0},{4,0,2,-1}};
     plan.gradients={{0,1,2,0,0},{4,0,2,4,-1}};
+    // Visit siblings in a different order from the depth schedule.
+    // Compare all output rows across narrow and full-size slabs.
+    {
+        Plan walk=plan;
+        walk.gradients.clear();
+        walk.scores[2].d=0;
+        walk.add(1,-1,3);
+        walk.add(5,0,4);
+        walk.add(4,1,4);
+        walk.scores.push_back({5,0,2,1});
+        walk.scores.push_back({6,1,2,0});
+        walk.scores.push_back({7,0,1,2});
+        std::vector<double> a(walk.rows()), b(walk.rows());
+        Device<S> plain(code,weights), packed(code,weights,2*budget);
+        if (!plain.evaluate(walk,m,p,qp,1,n,1,a.data(),0)) std::abort();
+        walk.walks=true;
+        if (!packed.evaluate(walk,m,p,qp,1,n,1,b.data(),0)) std::abort();
+        for (size_t i=0; i<a.size(); ++i) same(a[i],b[i]);
+    }
+    // Compare the spectral path with independently expanded matrices.
+    // Exercise both tip QP lookup and internal Q times message.
+    {
+        Model<S> model=m;
+        std::vector<Matrix<S>> dense(5), derivative(5);
+        std::vector<Spectrum<S>> spectra(5);
+        for (int i=0; i<S; ++i)
+            for (int k=0; k<S; ++k) model.basis[i][k]=((i==k)-1./S)/std::sqrt(double(S));
+        for (int z=0; z<5; ++z) {
+            spectra[z].tip=z<3;
+            for (int c=0; c<4; ++c) {
+                for (int k=0; k<S; ++k)
+                    spectra[z].e[c][k]=std::expm1(-m.rate[c]*(z+1)*.07*(1+k*.0001));
+                auto &a=dense[z].a[c];
+                for (int i=0; i<S; ++i) {
+                    double diag=1.;
+                    for (int j=0; j<S; ++j) if (j!=i) {
+                        for (int k=0; k<S; ++k) {
+                            const double f=model.basis[i][k]*spectra[z].e[c][k]/m.pi[i];
+                            a[i][j]+=f*model.basis[j][k];
+                        }
+                        diag-=a[i][j];
+                    }
+                    a[i][i]=diag;
+                }
+                for (int i=0; i<S; ++i)
+                    for (int j=0; j<S; ++j)
+                        for (int k=0; k<S; ++k) derivative[z].a[c][i][j]+=m.q[i][k]*a[k][j];
+            }
+        }
+        Device<S> plain(code,weights,budget), spectral(code,weights,budget);
+        std::vector<double> a(plan.rows()), b(plan.rows());
+        if (!plain.evaluate(plan,model,dense,derivative,1,n,1,a.data(),0) ||
+            !spectral.evaluate(plan,model,{}, {},1,n,1,b.data(),0,&spectra)) std::abort();
+        for (size_t i=0; i<a.size(); ++i) same(a[i],b[i]);
+    }
     for (int pass=0; pass<3; ++pass) {
         if (pass==1) std::swap(p[3],p[4]);
         if (pass==2) {
