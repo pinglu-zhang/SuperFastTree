@@ -87,7 +87,7 @@ void VeryFastTree::settings(std::ostream &log) {
 
     if (!options.transitionFile.empty()) {
         log << "Warning: custom matrices may create numerical problems for single-precision superFastTree.\n"
-               "You may want to use with -double-precision";
+               "You may want to use with -double-precision\n";
     }
 
     if (options.slow && options.fastest) {
@@ -207,7 +207,7 @@ void VeryFastTree::settings(std::ostream &log) {
                             (options.bUseGtr ? "Generalized Time-Reversible" : "Jukes-Cantor") :
                             (!options.transitionFile.empty() ? options.transitionFile :
                              (options.bUseLg ? "Le-Gascuel 2008" : (options.bUseWag ? "Whelan-And-Goldman"
-                                                                                    : "Jones-Taylor-Thorton"))));
+                                                                                    : "Jones-Taylor-Thornton"))));
             log << ",";
             if (options.nRateCats == 1) {
                 log << " No rate variation across sites";

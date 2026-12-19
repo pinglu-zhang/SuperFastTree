@@ -75,6 +75,10 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.name(name);
     app.description(description.str());
     app.set_help_flag("-h,-help,--help")->group("");
+    app.add_flag_function("-version,--version", [name, version, flags](size_t) {
+        std::cout << name << " " << version << " " << flags << std::endl;
+        std::exit(EXIT_SUCCESS);
+    }, "print version and exit")->group("");
     app.add_option("protein_alignment", options.inFileName,
                    "input file instead of stdin.")->
             type_name("")->check(isNotEmpty);
@@ -224,11 +228,11 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     app.add_flag_function("-lg", [&options](size_t) {
         options.bUseLg = true;
-    }, "Le-Gascuel 2008 model instead of (default) Jones-Taylor-Thorton 1992 model (a.a. only)")->group(model);
+    }, "Le-Gascuel 2008 model instead of (default) Jones-Taylor-Thornton 1992 model (a.a. only)")->group(model);
 
     app.add_flag_function("-wag", [&options](size_t) {
         options.bUseWag = true;
-    }, "Whelan-And-Goldman 2001 model instead of (default) Jones-Taylor-Thorton 1992 model (a.a. only)")->group(model);
+    }, "Whelan-And-Goldman 2001 model instead of (default) Jones-Taylor-Thornton 1992 model (a.a. only)")->group(model);
 
     app.add_flag_function("-gtr", [&options](size_t) {
         options.bUseGtr = true;
@@ -262,7 +266,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
             options.gtrfreq[i] /= sum;
         }
         return true;
-    }, " set the gtr frequences")->check(Min(1e-5))->type_size(-1)->expected(4)->group(model);
+    }, " set the gtr frequencies")->check(Min(1e-5))->type_size(-1)->expected(4)->group(model);
 
     app.add_option("-cat", options.nRateCats, "specify the number of rate categories of sites (default 20)")->
             type_name("n")->check(Min(1))->group(model);
@@ -285,8 +289,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
                           "use discrete Gamma4 topology and length search for unconstrained ML trees. "
                           "Report the final gamma likelihood on the CAT rate grid. "
                           "The final tree will have rescaled lengths. Used with -log, this also generates per-site"
-                          " likelihoods for use with CONSEL, see GammaLogToPaup.pl and documentation on the FastTree/VeryFastTree"
-                          " web site.")->group(model);
+                          " likelihoods for use with CONSEL.")->group(model);
 
     std::stringstream support_description;
     support_description << "Support value options:" << std::endl;
@@ -314,7 +317,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_flag_function("-noboot", [&options](size_t) {
                               options.nBootstrap = 0;
                           },
-                          "to no use resamples")->group(support);
+                          "to not use resamples")->group(support);
 
     app.add_option("-seed", options.seed, "to initialize the random number generator")->type_name("n")->group(support);
 
@@ -461,8 +464,9 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
             group(optimizations);
 
     app.add_set_ignore_case("-ext", options.extension, {"AUTO", "NONE", "SSE", "SSE3", "AVX", "AVX2", "AVX512", "CUDA"},
-                            "to speed up computations enabling the vector extensions. "
-                            "Available: AUTO(default), NONE, SSE, SSE3 , AVX, AVX2, AVX512 or CUDA")->type_name("name")
+                            "select the acceleration backend. AUTO (default) chooses CUDA when compiled with CUDA and "
+                            "a GPU is available, otherwise the widest compiled CPU SIMD (AVX512 > AVX2 > SSE3 > NONE). "
+                            "Available: AUTO, NONE, SSE, SSE3, AVX, AVX2, AVX512, CUDA")->type_name("name")
             ->group(optimizations)->default_val("AUTO");
 
     app.add_option("-fastexp", options.fastexp,
@@ -513,7 +517,8 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     setDeprecated(app.add_flag("-mlexact", "Exact posterior distributions, now on by default and obsolete")->
             group(deprecated));
 
-    app.footer("superFastTree is derived from VeryFastTree 4.0.5 (https://github.com/citiususc/veryfasttree) "
+    app.footer("superFastTree: https://github.com/pinglu-zhang/SuperFastTree\n"
+               "Derived from VeryFastTree 4.0.5 (https://github.com/citiususc/veryfasttree) "
                "and FastTree-2 (http://www.microbesonline.org/fasttree/), licensed under GNU GPL v3.0.");
     app.add_flag("-expert", options.expert)->group("");
 }
@@ -530,7 +535,7 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
     description << "  " << name << " -out tree protein_alignment" << std::endl;
     description << "  " << name << " -nt nucleotide_alignment > tree" << std::endl;
     description << "  " << name << " -nt -gtr < nucleotide_alignment > tree" << std::endl;
-    description << "  " << name << " < nucleotide_alignment > tree" << std::endl;
+    description << "  " << name << " -nt < nucleotide_alignment > tree" << std::endl;
     description << "  " << name << " accepts alignments in NEXUS, Fasta, Fastq or Phylip interleaved formats"
                                    " compressed with ZLib and libBZ2." << std::endl;
     app.description(description.str());
@@ -646,7 +651,10 @@ int main(int argc, char *argv[]) {
     }
 
     veryfasttree::VeryFastTree fastTree(options);
-    std::ostream &applog = log ? teelog : std::cerr;
+    std::ostream nullLog(nullptr);
+    std::ostream &applog = (options.verbose == 0)
+                           ? (log ? static_cast<std::ostream &>(log) : nullLog)
+                           : (log ? teelog : std::cerr);
     applog << "Command: ";
     std::copy(argv, argv + argc - 1, std::ostream_iterator<char *>(applog, " "));
     applog << argv[argc - 1] << std::endl;
