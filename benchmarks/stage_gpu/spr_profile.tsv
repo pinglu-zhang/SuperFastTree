@@ -1,3 +1,0 @@
-dataset	threads	ext	run	wall_s	me_spr_s	distances	averages	in_loop_commits	sha256
-lp_5k_std_r1	1	AVX512	Stage 2A	22.179	9.908	738109	265345	78385	faafb3b27f68acd4640f1126b898987b00d3b692d0dedf25e482f8348d6ee2bd
-lp_5k_std_r1	1	AVX512	exact SPR and sparse distances	17.053	5.827	738109	219008	4645	faafb3b27f68acd4640f1126b898987b00d3b692d0dedf25e482f8348d6ee2bd
