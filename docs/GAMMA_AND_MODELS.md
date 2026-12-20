@@ -36,7 +36,7 @@ For an eligible topology search, the implementation in `src/GammaTree.cpp` perfo
 
 ## 3. Deterministic Parallel Execution
 
-On an AVX512 host, build with `-DUSE_AVX512=ON` and run `python3 tests/determinism.py build-avx512/superFastTree 1 2 4`. The script compares Newick bytes and Gamma summaries on seeded fixtures. Run `ctest --test-dir build-avx512 --output-on-failure` for the configured tests, including `tests/deterministic_math.cpp`. The portable CPU configuration does not register the AVX512 determinism test. Save the version, flags, thread counts, hashes and test output with each comparison.
+On an AVX512 host, build with `-DUSE_AVX512=ON` and run `python3 tests/determinism.py build-avx512/superfasttree 1 2 4`. The script compares Newick bytes and Gamma summaries on seeded fixtures. Run `ctest --test-dir build-avx512 --output-on-failure` for the configured tests, including `tests/deterministic_math.cpp`. The portable CPU configuration does not register the AVX512 determinism test. Save the version, flags, thread counts, hashes and test output with each comparison.
 
 - For a fixed input, build, precision (`-double-precision`), `-seed`, and `-threads-level`, running with `-threads 1`, `4`, `8`, `16`, or `32` uses a **common search order and floating-point reduction order**.
 - **`-threads-level <0..4>`** (default `4`):
@@ -61,6 +61,6 @@ On an AVX512 host, build with `-DUSE_AVX512=ON` and run `python3 tests/determini
 
 ## 5. Local Support Values & Deep Mega-Tree Caution
 
-By default, `superFastTree` computes **SH-like local support values** (`1,000` site-likelihood resamples per split, ranging from `0` to `1`; adjust with `-boot N` or disable with `-nosupport`).
+By default, `SuperFastTree` computes **SH-like local support values** (`1,000` site-likelihood resamples per split, ranging from `0` to `1`; adjust with `-boot N` or disable with `-nosupport`).
 
 Local support compares nearby rearrangements on one alignment. To measure sensitivity to alignment changes, compare splits across replicate trees with [SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo).

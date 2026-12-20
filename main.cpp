@@ -72,10 +72,10 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << name << " [-nt] [-matrix Matrix | -nomatrix] [-rawdist] -makematrix [alignment]" << std::endl;
     description << padd << "[-n 100] > phylip_distance_matrix" << std::endl;
     description << std::endl;
-    description << "  superFastTree supports NEXUS, Fasta, Fastq or Phylip interleaved formats" << std::endl;
-    description << "  superFastTree supports files compressed with ZLib and libBZ2" << std::endl;
-    description << "  By default superFastTree expects protein alignments,  use -nt for nucleotides" << std::endl;
-    description << "  superFastTree reads standard input if no alignment file is given" << std::endl;
+    description << "  SuperFastTree supports NEXUS, Fasta, Fastq or Phylip interleaved formats" << std::endl;
+    description << "  SuperFastTree supports files compressed with ZLib and libBZ2" << std::endl;
+    description << "  By default SuperFastTree expects protein alignments,  use -nt for nucleotides" << std::endl;
+    description << "  SuperFastTree reads standard input if no alignment file is given" << std::endl;
 
     app.name(name);
     app.description(description.str());
@@ -97,7 +97,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     app.add_option("-n", options.nAlign,
                    "read in multiple alignments in. This only works with phylip interleaved format. For example,"
-                   " you can use it with the output from phylip's seqboot. If you use -n, superFastTree will write 1"
+                   " you can use it with the output from phylip's seqboot. If you use -n, SuperFastTree will write 1"
                    " tree per line to standard output.")->type_name("<number>")->check(Min(1))->group(io);
 
     app.add_flag_function("-nt", [&options](size_t) {
@@ -185,7 +185,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     std::stringstream topo_description;
     topo_description << "Topology refinement:" << std::endl;
-    topo_description << "  By default, superFastTree tries to improve the tree with up to 4*log2(N)" << std::endl;
+    topo_description << "  By default, SuperFastTree tries to improve the tree with up to 4*log2(N)" << std::endl;
     topo_description << "  rounds of minimum-evolution nearest-neighbor interchanges (NNI)," << std::endl;
     topo_description << "  where N is the number of unique sequences, 2 rounds of" << std::endl;
     topo_description << "  subtree-prune-regraft (SPR) moves (also min. evo.), and" << std::endl;
@@ -298,7 +298,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     std::stringstream support_description;
     support_description << "Support value options:" << std::endl;
-    support_description << "  By default, superFastTree computes local support values by resampling the site"
+    support_description << "  By default, SuperFastTree computes local support values by resampling the site"
                         << std::endl;
     support_description << "  likelihoods 1,000 times (SH-like support). With ML disabled, support uses"
                         << std::endl;
@@ -328,7 +328,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     std::stringstream search_description;
     search_description << "Searching for the best join:" << std::endl;
-    search_description << "  By default, superFastTree combines the 'visible set' of fast neighbor-joining "
+    search_description << "  By default, SuperFastTree combines the 'visible set' of fast neighbor-joining "
                        << std::endl;
     search_description << "  with local hill-climbing as in relaxed neighbor-joining" << std::endl;
 
@@ -337,7 +337,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_flag_function("-slow", [&options](size_t) {
                               options.slow = true;
                           },
-                          "exhaustive search with gap handling specific to superFastTree")->group(search);
+                          "exhaustive search with gap handling specific to SuperFastTree")->group(search);
 
     app.add_flag_function("-fastest", [&options](size_t) {
                               options.fastest = true;
@@ -352,7 +352,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     std::stringstream heuristics_description;
     heuristics_description << "Top-hit heuristics:" << std::endl;
-    heuristics_description << "  By default, superFastTree uses a top-hit list to speed up search" << std::endl;
+    heuristics_description << "  By default, SuperFastTree uses a top-hit list to speed up search" << std::endl;
 
     auto heuristics = heuristics_description.str();
 
@@ -370,7 +370,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
                           "joined nodes to each other")->group(heuristics);
 
     app.add_option("-topm", options.tophitsMult,
-                   "set the top-hit list size to parameter*sqrt(N) superFastTree estimates the"
+                   "set the top-hit list size to parameter*sqrt(N) SuperFastTree estimates the"
                    " top m hits of a leaf from the top 2*m hits of a 'close' neighbor,"
                    " where close is defined as d(seed,close) < 0.75 * d(seed, hit of rank"
                    " 2*m), and updates the top-hits as joins proceed")->type_name("1.0")->
@@ -420,7 +420,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
             group(join);
 
     app.add_flag_function("-bionj", [&options](size_t) { options.bionj = true; },
-                          "weighted joins as in BIONJ superFastTree will also weight joins during NNIs")->
+                          "weighted joins as in BIONJ SuperFastTree will also weight joins during NNIs")->
             group(join);
 
 
@@ -523,7 +523,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     setDeprecated(app.add_flag("-mlexact", "Exact posterior distributions, now on by default and obsolete")->
             group(deprecated));
 
-    app.footer("superFastTree: https://github.com/pinglu-zhang/SuperFastTree\n"
+    app.footer("SuperFastTree: https://github.com/pinglu-zhang/SuperFastTree\n"
                "Derived from VeryFastTree 4.0.5 (https://github.com/citiususc/veryfasttree) "
                "and FastTree-2 (http://www.microbesonline.org/fasttree/), licensed under GNU GPL v3.0.");
     app.add_flag("-expert", options.expert)->group("");
@@ -557,7 +557,7 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
     app.get_option("-log")->description("save intermediate trees, settings, and model details")->group(common);
     app.get_option("-quote")->description(
             "allow spaces and other restricted characters (but not ' ) in sequence names and quote names in the output "
-            "tree (fasta/fastq input only; superFastTree will not be able to read these trees back in)")->group(common);
+            "tree (fasta/fastq input only; SuperFastTree will not be able to read these trees back in)")->group(common);
     app.get_option("-pseudo")->description("to use pseudocounts (recommended for highly gapped sequences)")->
             group(common);
     app.get_option("-fastest")->description(
@@ -727,6 +727,6 @@ int main(int argc, char *argv[]) try {
     if (!output) throw std::runtime_error("Cannot write output " + options.outFileName);
     return EXIT_SUCCESS;
 } catch (const std::exception &ex) {
-    std::cerr << "superFastTree: error: " << ex.what() << std::endl;
+    std::cerr << "superfasttree: error: " << ex.what() << std::endl;
     return EXIT_FAILURE;
 }

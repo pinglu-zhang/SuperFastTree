@@ -1,5 +1,5 @@
 
-superFastTree -- high-performance phylogenetic tree inference for ultra-large alignments
+SuperFastTree -- high-performance phylogenetic tree inference for ultra-large alignments
     (Modified version derived from VeryFastTree 4.0.5 and FastTree-2, 2026)
 
 Based on VeryFastTree:
@@ -11,7 +11,7 @@ Based on FastTree:
 
 Copyright (C) 2008-2015 The Regents of the University of California
 Copyright (C) 2018-2019 Universidade de Santiago de Compostela
-Copyright (C) 2026 superFastTree Contributors
+Copyright (C) 2026 SuperFastTree Contributors
 
 
                     GNU GENERAL PUBLIC LICENSE

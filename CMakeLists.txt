@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.5...3.27)
-project(superFastTree VERSION 1.0.0)
+project(SuperFastTree VERSION 1.0.0)
 
 set(CMAKE_CXX_STANDARD 11)
 
@@ -157,12 +157,12 @@ if(NOT TARGET OpenMP::OpenMP_CXX)
     set_property(TARGET OpenMP::OpenMP_CXX PROPERTY INTERFACE_LINK_LIBRARIES ${OpenMP_CXX_FLAGS} Threads::Threads)
 endif()
 
-add_executable(${PROJECT_NAME} ${SOURCE_FILES})
-target_link_libraries(${PROJECT_NAME} OpenMP::OpenMP_CXX ${LIBRARIES})
+add_executable(superfasttree ${SOURCE_FILES})
+target_link_libraries(superfasttree OpenMP::OpenMP_CXX ${LIBRARIES})
 
-install(TARGETS ${PROJECT_NAME} DESTINATION bin)
-if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/man/superFastTree.1")
-    install(FILES man/superFastTree.1 DESTINATION share/man/man1)
+install(TARGETS superfasttree DESTINATION bin)
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/man/superfasttree.1")
+    install(FILES man/superfasttree.1 DESTINATION share/man/man1)
 endif ()
 
 enable_testing()
@@ -174,7 +174,7 @@ add_test(NAME deterministic_math COMMAND deterministic_math)
 find_package(Python3 COMPONENTS Interpreter)
 if (Python3_Interpreter_FOUND AND USE_AVX512)
     add_test(NAME determinism COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/determinism.py
-             $<TARGET_FILE:superFastTree> 1 4 8 16 32)
+             $<TARGET_FILE:superfasttree> 1 4 8 16 32)
 endif ()
 if (USE_CUDA)
     add_executable(cuda_parity tests/cuda_parity.cu)

@@ -1,6 +1,6 @@
-# superFastTree
+# SuperFastTree
 
-superFastTree infers maximum-likelihood trees from aligned sequences. It derives from [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/) under GNU GPL v3.0.
+SuperFastTree infers maximum-likelihood trees from aligned sequences. It derives from [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/) under GNU GPL v3.0.
 
 It supports discrete Gamma4 refinement, OpenMP and optional NVIDIA CUDA acceleration.
 
@@ -44,7 +44,7 @@ A multi-stage [`Dockerfile`](Dockerfile) is also provided for CPU and CUDA conta
 ### 2. Verify with Built-In Tests
 
 ```bash
-./build-cpu/superFastTree --version
+./build-cpu/superfasttree --version
 ctest --test-dir build-cpu --output-on-failure
 ```
 
@@ -52,19 +52,19 @@ ctest --test-dir build-cpu --output-on-failure
 
 ```bash
 # High-accuracy protein tree (LG + Gamma4 + double precision)
-./build-cpu/superFastTree -lg -gamma -double-precision -threads 16 -out tree.nwk protein_aln.afa
+./build-cpu/superfasttree -lg -gamma -double-precision -threads 16 -out tree.nwk protein_aln.afa
 
 # High-accuracy nucleotide tree (GTR + Gamma4 + double precision)
-./build-cpu/superFastTree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
+./build-cpu/superfasttree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
 
 # Explicit CUDA GPU execution (auto-selected by default when built with USE_CUDA=ON)
-CUDA_VISIBLE_DEVICES=0 ./build-cuda/superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk protein_aln.afa
+CUDA_VISIBLE_DEVICES=0 ./build-cuda/superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk protein_aln.afa
 
 # Optimize ML branch lengths on a fixed topology (e.g., SuperMRE consensus)
-./build-cpu/superFastTree -nome -mllen -intree consensus.nwk -lg -gamma -double-precision -threads 16 -out consensus_mllen.nwk protein_aln.afa
+./build-cpu/superfasttree -nome -mllen -intree consensus.nwk -lg -gamma -double-precision -threads 16 -out consensus_mllen.nwk protein_aln.afa
 ```
 
-Run `./build-cpu/superFastTree -h` for common options or `./build-cpu/superFastTree -expert` for the complete flag reference.
+Run `./build-cpu/superfasttree -h` for common options or `./build-cpu/superfasttree -expert` for the complete flag reference.
 
 ---
 
@@ -84,15 +84,15 @@ Detailed guides are available in [`docs/`](docs/README.md):
 ## Ecosystem
 
 - **[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE)**: Million-scale sparse-graph perturbation alignment engine (CPU and optional CUDA).
-- **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)**: End-to-end perturbation-ensemble phylogenetics (`SuperMUSCLE` + `superFastTree` + `SuperMRE` + depth-stratified `EBC` diagnostics & iTOL export).
+- **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)**: End-to-end perturbation-ensemble phylogenetics (`SuperMUSCLE` + `SuperFastTree` + `SuperMRE` + depth-stratified `EBC` diagnostics & iTOL export).
 
 ---
 
 ## License & Citation
 
-`superFastTree` is distributed under the **GNU General Public License v3.0 (GPL-3.0)** (see [`LICENSE`](LICENSE) and [`CHANGELOG.md`](CHANGELOG.md)), derived from VeryFastTree 4.0.5 and FastTree-2.
+`SuperFastTree` is distributed under the **GNU General Public License v3.0 (GPL-3.0)** (see [`LICENSE`](LICENSE) and [`CHANGELOG.md`](CHANGELOG.md)), derived from VeryFastTree 4.0.5 and FastTree-2.
 
-If you use **superFastTree**, please also cite the foundational works it builds upon:
+If you use **SuperFastTree**, please also cite the foundational works it builds upon:
 
 - **FastTree-2**: Morgan N. Price, Paramvir S. Dehal, and Adam P. Arkin. *FastTree 2 – Approximately Maximum-Likelihood Trees for Large Alignments*. PLoS ONE, **5**(3): e9490, 2010. https://doi.org/10.1371/journal.pone.0009490
 - **VeryFastTree 4.0**: César Piñeiro and Juan C. Pichel. *Efficient phylogenetic tree inference for massive taxonomic datasets: harnessing the power of a server to analyze 1 million taxa*. GigaScience, **13**, 1–12, 2024. https://doi.org/10.1093/gigascience/giae055

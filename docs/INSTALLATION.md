@@ -119,11 +119,11 @@ docker run --rm --gpus all -v "$PWD:/data" superfasttree:cuda \
 
 ## 5. Verifying Your Build (CTest Suite)
 
-`superFastTree` ships with built-in unit, determinism, and CUDA bit-parity tests:
+`SuperFastTree` ships with built-in unit, determinism, and CUDA bit-parity tests:
 
 ```bash
 # Check version and compiled backends
-./build-cpu/superFastTree --version
+./build-cpu/superfasttree --version
 
 # Run all compiled CTest targets (CPU: profile_reductions, deterministic_math, gamma_tree;
 # CUDA adds: cuda_gamma, cuda_likelihood, cuda_minimum, cuda_joining, cuda_quartets, cuda_parity)
@@ -137,14 +137,14 @@ Start in an empty directory on Linux x86-64 with Git, GNU Make, GNU patch, CMake
 ```bash
 PREFIX="$HOME/.local"
 git clone https://github.com/pinglu-zhang/SuperMUSCLE.git muscle
-git clone https://github.com/pinglu-zhang/SuperFastTree.git superFastTree
+git clone https://github.com/pinglu-zhang/SuperFastTree.git SuperFastTree
 git clone https://github.com/pinglu-zhang/SuperPhylo.git SuperPhylo
 
 make -C muscle -j"$(nproc)" CPU_ONLY=1
 make -C muscle install PREFIX="$PREFIX"
-cmake -S superFastTree -B superFastTree/build-cpu -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=OFF
-cmake --build superFastTree/build-cpu --parallel "$(nproc)"
-cmake --install superFastTree/build-cpu --prefix "$PREFIX"
+cmake -S SuperFastTree -B SuperFastTree/build-cpu -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=OFF
+cmake --build SuperFastTree/build-cpu --parallel "$(nproc)"
+cmake --install SuperFastTree/build-cpu --prefix "$PREFIX"
 make -C SuperPhylo -j"$(nproc)"
 make -C SuperPhylo install PREFIX="$PREFIX"
 
@@ -152,7 +152,7 @@ python3 -m venv "$PREFIX/share/superphylo/venv"
 "$PREFIX/share/superphylo/venv/bin/python" -m pip install ./SuperPhylo
 export PATH="$PREFIX/share/superphylo/venv/bin:$PREFIX/bin:$PATH"
 supermuscle -version
-superFastTree --version
+superfasttree --version
 supermre --version
 superphylo-diag --version
 superphylo --version

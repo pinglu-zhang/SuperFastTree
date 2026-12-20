@@ -1,8 +1,8 @@
 # Changelog
 
-All notable changes to **superFastTree** are documented in this file.
+All notable changes to **SuperFastTree** are documented in this file.
 
-**superFastTree** is a derivative work continuing development of [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/), distributed under the GNU General Public License v3.0 (GPL-3.0).
+**SuperFastTree** is a derivative work continuing development of [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/), distributed under the GNU General Public License v3.0 (GPL-3.0).
 
 ## [1.0.0] - 2026-12-19
 
@@ -17,7 +17,7 @@ All notable changes to **superFastTree** are documented in this file.
   - Added `-version` / `--version` option and updated version string to `1.0.0 (based on VeryFastTree 4.0.5)`.
   - Fixed `-quiet` so normal runs emit zero bytes to `stderr` (while `-quiet -log <file>` writes exclusively to the log file).
   - Added `-DPORTABLE=ON` CMake option (`-march=x86-64-v3` + multi-arch CUDA fatbin) and `USE_SSE2` / `USE_SSE4` aliases alongside legacy `USE_SEE2` / `USE_SEE4`.
-  - Added comprehensive `docs/` user documentation, updated manpage (`man/superFastTree.1`), `.gitignore`, `Dockerfile`, `CONTRIBUTING.md`, and GitHub Actions CI.
+  - Added comprehensive `docs/` user documentation, updated manpage (`man/superfasttree.1`), `.gitignore`, `Dockerfile`, `CONTRIBUTING.md`, and GitHub Actions CI.
   - Removed internal development scratch logs from `benchmarks/`.
 
 ---

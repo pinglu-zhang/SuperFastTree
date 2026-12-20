@@ -15,7 +15,7 @@ def main():
             result = subprocess.run([binary, "-threads", "1", "-nt", *args],
                                     cwd=root, capture_output=True, text=True, timeout=60)
             if fail:
-                assert result.returncode > 0 and "superFastTree: error:" in result.stderr, result
+                assert result.returncode > 0 and "superfasttree: error:" in result.stderr, result
             else:
                 assert result.returncode == 0, result
             return result.stdout
@@ -37,7 +37,7 @@ def main():
             assert "-mlacc" in check_options("-mlacc", value)
         assert "-cat" in check_options("-cat", "abc")
         for args in (("-nt", "-lg"), ("-nt", "-wag"), ("-lg", "-wag"), ("-gtr",)):
-            assert "superFastTree: error:" in check_options(*args)
+            assert "superfasttree: error:" in check_options(*args)
         for flag in ("-logdist", "-exactml", "-mlexact"):
             err = check_options("-nt", "-close", "0.7", "-refresh", "0.8",
                                 "-mlacc", "3", flag, valid=True)

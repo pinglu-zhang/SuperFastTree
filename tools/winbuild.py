@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-binary = "superFastTree"
+binary = "superfasttree"
 variants = {
     "OpenMP": [],
     "OpenMP-AVX2": ["-DUSE_AVX2=ON"],

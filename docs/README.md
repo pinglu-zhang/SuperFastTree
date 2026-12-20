@@ -1,6 +1,6 @@
-# superFastTree Documentation
+# SuperFastTree Documentation
 
-Welcome to the **superFastTree** documentation hub. Choose the guide that fits your task:
+Welcome to the **SuperFastTree** documentation hub. Choose the guide that fits your task:
 
 | Guide | What You Will Learn |
 | :--- | :--- |
@@ -21,5 +21,5 @@ cmake -B build -DPORTABLE=ON && cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 
 # 3. Infer a protein tree (LG + Gamma4 + double precision)
-./build/superFastTree -lg -gamma -double-precision -threads 16 -out tree.nwk alignment.afa
+./build-cpu/superfasttree -lg -gamma -double-precision -threads 16 -out tree.nwk alignment.afa
 ```
