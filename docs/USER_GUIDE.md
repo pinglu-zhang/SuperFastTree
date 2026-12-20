@@ -1,6 +1,6 @@
 # User Guide
 
-`superFastTree` preserves full command-line compatibility with **FastTree-2** and **VeryFastTree**, while adding deterministic multi-core parallelism, discrete Gamma4 topology search, and bit-exact CUDA GPU acceleration.
+superFastTree accepts FastTree-style arguments for CPU and CUDA tree inference.
 
 ---
 
@@ -98,16 +98,18 @@ Run `superFastTree -h` for common options or `superFastTree -expert` for the ful
 | `-lg` / `-wag` | JTT 1992 | Protein substitution model (LG 2008 or WAG 2001) |
 | `-gtr` | Jukes-Cantor | Nucleotide GTR model (optionally `-gtrrates` / `-gtrfreq`) |
 | `-trans <file>` | Built-in | Custom tab-delimited amino acid transition matrix |
-| `-gamma` | Off | Discrete Gamma4 topology & branch-length refinement + rescaled gamma lengths & LogLk |
+| `-gamma` | Off | [Gamma4 conditions and final scaling](GAMMA_AND_MODELS.md) |
 | `-cat <n>` / `-nocat` | `20` | Number of CAT rate categories (`-nocat` = 1 constant rate) |
 | `-double-precision` | Off (`float`) | Use 64-bit double precision (strongly recommended for large alignments & `-gamma`) |
-| `-threads <n>` | `OMP_NUM_THREADS` or `1` | Parallel worker thread count (deterministic across thread counts) |
+| `-threads <n>` | `OMP_NUM_THREADS` or `1` | Parallel worker thread count. See the [thread comparison test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution). |
 | `-threads-level <0..4>` | `4` | Cumulative parallelization scope (`0`=NJ, `1`=+profiles/splits, `2`=+NNI, `3`=+ML lens/Lk, `4`=+SPR) |
 | `-ext <name>` | `AUTO` | Backend: `AUTO`, `NONE`, `SSE`, `SSE3`, `AVX`, `AVX2`, `AVX512`, `CUDA` |
-| `-fastexp <0..3>` | `0` | `exp(x)` implementation (`0`=double libm, `1`=float libm, `2`=fast double approx, `3`=fast float approx) |
+| `-fastexp <0..3>` | `0` | Default uses deterministic exponentials on eligible paths. Modes 1–3 select alternative implementations |
 | `-intree <file>` / `-intree1 <file>` | None | Starting Newick topology (or `*` / `*name` from NEXUS tree block) |
-| `-nome` / `-noml` / `-mllen` | All on | Disable ME moves (`-nome`), disable ML NNI (`-noml`), or optimize lengths only (`-mllen`) |
-| `-nni` / `-spr` / `-mlnni` / `-mlacc` | Adaptive | Explicit move round counts and ML optimization accuracy (`-mlacc 1..3`) |
+| `-nome` / `-noml` / `-mllen` | All off | Disable ME NNI/SPR, disable ML search, or optimize ML lengths without ML NNIs. For fixed topology use `-intree FILE -nome -mllen` |
+| `-nni` / `-mlnni` | Rounded 4 × log₂(U) / 2 × log₂(U) | ME and ML rounds for U unique sequences |
+| `-spr` / `-mlacc` | 2 / 1 | ME SPR rounds and ML accuracy (1..3) |
+| `-close` / `-refresh` | Automatic / 0.8 | Each must be strictly between zero and one with top hits enabled |
 | `-sprlength <n>` | `10` (ME) / adaptive (G4) | Maximum SPR regraft radius |
 | `-fastest` | Off | Fast visible-set neighbor joining + `-2nd` heuristic (lower RAM for >50K taxa) |
 | `-boot <n>` / `-nosupport` | `1000` | SH-like local support resamples (`-nosupport` disables support calculation) |
@@ -116,5 +118,6 @@ Run `superFastTree -h` for common options or `superFastTree -expert` for the ful
 | `-quote` | Off | Allow & quote spaces/colons/parentheses in FASTA/FASTQ sequence names |
 | `-disk-computing` | Off | Store static profiles on disk (optional `-disk-computing-path`, `-disk-dynamic-computing`, `-disk-dynamic-limit`) |
 | `-log <file>` | None | Save intermediate trees, model parameters, and per-site rates |
-| `-quiet` / `-nopr` | Off | Suppress all normal stderr output (`-quiet`) or progress bar only (`-nopr`) |
+| `-verbose N` | 1 | 0 suppresses routine console logging. 1 prints settings and stage summaries. Higher levels add counters and detailed traces. `-log` still receives enabled messages |
+| `-quiet` / `-nopr` | Off | Quiet sets verbosity to 0 and disables progress. `-nopr` disables only progress |
 | `-version` / `--version` | — | Print version string and compiled backend flags |

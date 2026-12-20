@@ -13,6 +13,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <cstring>
+#include <cstdlib>
 #if defined(__AVX2__) || defined(__AVX512F__)
 #include <immintrin.h>
 #endif
@@ -310,7 +311,7 @@ NeighbourJoining(Options &options, std::ostream &log, ProgressReport &progressRe
 
 AbsNeighbourJoining(void)::printDistances(std::vector<std::string> &names, std::ostream &out) {
     for (int64_t i = 0; i < (int64_t) nSeqs; i++) {
-        std::cout << names[i];
+        out << names[i];
         for (int64_t j = 0; j < (int64_t) nSeqs; j++) {
             Besthit hit;
             seqDist(profiles[i].codes, profiles[j].codes, hit);
@@ -318,9 +319,9 @@ AbsNeighbourJoining(void)::printDistances(std::vector<std::string> &names, std::
                 hit.dist = logCorrect(hit.dist);
             }
             /* Make sure -0 prints as 0 */
-            std::cout << strformat(" %f", hit.dist <= 0.0 ? 0.0 : hit.dist);
+            out << strformat(" %f", hit.dist <= 0.0 ? 0.0 : hit.dist);
         }
-        std::cout << std::endl;
+        out << std::endl;
     }
 }
 
@@ -624,10 +625,10 @@ AbsNeighbourJoining(void)::seqsToProfiles(std::vector<std::string> &seqs, std::v
                       + counts['a'] + counts['c'] + counts['g'] + counts['t'] + counts['u'] + counts['n'])
                      / (double) (totCount - counts['-'] - counts['.']);
     if (options.nCodes == 4 && fACGTUN < 0.9) {
-        log << strformat("WARNING! ONLY %.1f%% NUCLEOTIDE CHARACTERS -- IS THIS REALLY A NUCLEOTIDE ALIGNMENT?",
+        log << strformat("Warning: %.1f%% nucleotide characters. Check whether -nt is appropriate.",
                          100.0 * fACGTUN) << std::endl;
     } else if (options.nCodes == 20 && fACGTUN >= 0.9) {
-        log << strformat("WARNING! %.1f%% NUCLEOTIDE CHARACTERS -- IS THIS REALLY A PROTEIN ALIGNMENT?",
+        log << strformat("Warning: %.1f%% nucleotide characters. Consider -nt for nucleotide alignments.",
                          100.0 * fACGTUN) << std::endl;
     }
 
@@ -1741,7 +1742,7 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
             if (!(lkAB > 0)) {
                 /* If this happens, it indicates a numerical problem that needs to be addressed elsewhere,
                    so report all the details */
-                log << "# superFastTree::PairLogLk -- numerical problem!" << std::endl;
+                log << "# superFastTree::PairLogLk -- numerical problem" << std::endl;
                 log << "# This block is intended for loading into R" << std::endl;
 
                 log << strformat("lkAB = %.8g", lkAB) << std::endl;
@@ -3169,88 +3170,69 @@ AbsNeighbourJoining(void)::readTree(Uniquify &unique, HashTable &hashnames, std:
     int64_t stack_size = 1;
     std::vector<int64_t> stack(maxnodes);
     stack[0] = root;
-    int64_t nDown = 0;
-    int64_t nUp = 0;
-
     std::string token;
-    token.reserve(5000l);
-
-    if (!readTreeToken(fpInTree, token) || token[0] != '(') {
-        readTreeError("No '(' at start", token);
+    if (!readTreeToken(fpInTree, token) || token != "(") {
+        readTreeError("expected '(' at start of starting tree", token);
     }
-    /* nDown is still 0 because we have created the root */
-
+    // Count input children before identical alignment rows are coalesced.
+    std::vector<int> degrees(maxnodes, 0);
+    bool needChild = true, allowLabel = false, haveLength = false, finished = false;
     while (readTreeToken(fpInTree, token)) {
-        if (nDown > 0) {        /* In a stream of parentheses */
-            if (token[0] == '(') {
-                nDown++;
-            } else if (token[0] == ',' || token[0] == ';' || token[0] == ':' || token[0] == ')') {
-                readTreeError("while reading parentheses", token);
-            } else {
-                /* Add intermediate nodes if nDown was > 1 (for nDown=1, the only new node is the leaf) */
-                while (nDown-- > 0) {
-                    int64_t newnode = maxnode++;
-                    assert(newnode < maxnodes);
-                    readTreeAddChild(stack[stack_size - 1], newnode, parent, children);
-                    if (options.verbose > 5) {
-                        log << strformat("Added internal child %" PRId64 " of %" PRId64
-                                         ", stack size increase to %" PRId64,
-                                         newnode, stack[stack_size - 1], stack_size + 1) << std::endl;
-                    }
-                    stack[stack_size++] = newnode;
-                    assert(stack_size < maxnodes);
-                }
-                readTreeMaybeAddLeaf(stack[stack_size - 1], token, hashnames, unique, parent, children);
+        if (needChild) {
+            if (token == ")" || token == "," || token == ";" || token == ":") {
+                readTreeError("missing child in starting tree", token);
             }
-        } else if (nUp > 0) {
-            if (token[0] == ';') {    /* end the tree? */
-                if (nUp != stack_size) {
-                    readTreeError("unbalanced parentheses", token);
-                } else {
-                    break;
-                }
-            } else if (token[0] == ')') {
-                nUp++;
-            } else if (token[0] == '(') {
-                readTreeError("unexpected '(' after ')'", token);
-            } else if (token[0] == ':') {
-                /* Read the branch length and ignore it */
-                if (!readTreeToken(fpInTree, token) || (token[0] != '-' && !std::isdigit(token[0]))) {
-                    readTreeError("not recognized as a branch length", token);
-                }
-            } else if (token[0] == ',') {
-                /* Go back up the stack the correct #times */
-                while (nUp-- > 0) {
-                    stack_size--;
-                    if (options.verbose > 5) {
-                        log << strformat("Up to nUp=%" PRId64 " stack size %" PRId64 " at %" PRId64,
-                                         nUp, stack_size, stack[stack_size - 1]) << std::endl;
-                    }
-                    if (stack_size <= 0) {
-                        readTreeError("too many ')'", token);
-                    }
-                }
-                nUp = 0;
-            } else if (token[0] == '-' || std::isdigit(token[0])) {
-                /* ignore bootstrap value */
-            } else {
-                log << "Warning while parsing tree: non-numeric label " << token << " for internal node" << std::endl;
+            const int64_t node = stack[stack_size - 1];
+            if (++degrees[node] > (node == root ? 3 : 2)) {
+                throw std::invalid_argument("Multifurcation in -intree. Supply a binary unrooted tree.");
             }
-        } else if (token[0] == '(') {
-            nDown = 1;
-        } else if (token[0] == ')') {
-            nUp = 1;
-        } else if (token[0] == ':') {
-            if (!readTreeToken(fpInTree, token) || (token[0] != '-' && !std::isdigit(token[0]))) {
-                readTreeError("not recognized as a branch length", token);
+            if (token == "(") {
+                if (maxnode >= maxnodes || stack_size >= maxnodes) {
+                    readTreeError("too many internal nodes", token);
+                }
+                readTreeAddChild(node, maxnode, parent, children);
+                stack[stack_size++] = maxnode++;
+                continue;
             }
-        } else if (token[0] == ',') {
-            /* do nothing */
-        } else if (token[0] == ';') {
-            readTreeError("unexpected token", token);
+            readTreeMaybeAddLeaf(node, token, hashnames, unique, parent, children);
+            needChild = allowLabel = haveLength = false;
+        } else if (token == ";") {
+            if (stack_size != 0) {
+                readTreeError("unbalanced parentheses", token);
+            }
+            finished = true;
+            break;
+        } else if (token == ")") {
+            if (!stack_size || degrees[stack[stack_size - 1]] < 2) {
+                readTreeError("unbalanced parentheses or missing child", token);
+            }
+            --stack_size;
+            allowLabel = true;
+            haveLength = false;
+        } else if (token == ",") {
+            if (!stack_size) {
+                readTreeError("unexpected comma after root", token);
+            }
+            needChild = true;
+        } else if (token == ":" && !haveLength) {
+            char *end = nullptr;
+            if (!readTreeToken(fpInTree, token)) {
+                readTreeError("missing branch length", token);
+            }
+            std::strtod(token.c_str(), &end);
+            if (end == token.c_str() || *end) {
+                readTreeError("invalid branch length", token);
+            }
+            haveLength = true;
+            allowLabel = false;
+        } else if (allowLabel && token != "(" && token != ":") {
+            allowLabel = false; // Ignore internal support labels.
         } else {
-            readTreeMaybeAddLeaf(stack[stack_size - 1], token, hashnames, unique, parent, children);
+            readTreeError("expected a delimiter", token);
         }
+    }
+    if (!finished) {
+        readTreeError("truncated starting tree, expected closing ')' and ';'", token);
     }
 
     /* Verify that all sequences were seen */
@@ -3258,7 +3240,7 @@ AbsNeighbourJoining(void)::readTree(Uniquify &unique, HashTable &hashnames, std:
         if (parent[i] < 0) {
             throw std::invalid_argument(
                     strformat("Alignment sequence %" PRId64 " (unique %" PRId64 ") absent from input tree\n"
-                              "The starting tree (the argument to -intree) must include all sequences in the alignment!",
+                              "The starting tree (the argument to -intree) must include all sequences in the alignment.",
                               unique.uniqueFirst[i], i));
         }
     }
@@ -3320,7 +3302,7 @@ AbsNeighbourJoining(void)::readTree(Uniquify &unique, HashTable &hashnames, std:
 
     for (int64_t i = 0; i < maxnodes; i++)
         if (options.verbose > 5) {
-            log << strformat("Simplfied node %" PRId64 " has parent %" PRId64 " nchild %d", i, parent[i],
+            log << strformat("Simplified node %" PRId64 " has parent %" PRId64 " nchild %d", i, parent[i],
                              children[i].nChild)
                 << std::endl;
         }
@@ -3941,10 +3923,14 @@ AbsNeighbourJoining(void)::reliabilityNJ() {
 
 AbsNeighbourJoining(void)::
 readTreeAddChild(int64_t iparent, int64_t ichild, std::vector<int64_t> &parents, std::vector<Children> &children) {
-    assert(iparent >= 0);
-    assert(ichild >= 0);
-    assert(parents[ichild] < 0);
-    assert(children[iparent].nChild < 3);
+    if (iparent < 0 || size_t(iparent) >= children.size() ||
+        ichild < 0 || size_t(ichild) >= parents.size() || parents[ichild] >= 0) {
+        throw std::invalid_argument("Invalid parent or child in -intree");
+    }
+    const int capacity = parents[iparent] < 0 ? 3 : 2;
+    if (children[iparent].nChild >= capacity) {
+        throw std::invalid_argument("Multifurcation in -intree exceeds binary unrooted node capacity");
+    }
     parents[ichild] = iparent;
     children[iparent].child[children[iparent].nChild++] = ichild;
 }
@@ -4000,9 +3986,9 @@ AbsNeighbourJoining(void)::readTreeRemove(std::vector<int64_t> &parents, std::ve
     /* add its children to parent's child list */
     Children &nc = children[node];
     if (nc.nChild > 0) {
-        assert(nc.nChild <= 2);
-        assert(pc.nChild < 3);
-        assert(pc.nChild + nc.nChild <= 3);
+        if (nc.nChild > 2 || pc.nChild + nc.nChild > (parents[iparent] < 0 ? 3 : 2)) {
+            throw std::invalid_argument("Invalid node degree while simplifying -intree");
+        }
         for (int j = 0; j < nc.nChild; j++) {
             if (options.verbose > 5) {
                 log << strformat("Repointing parent %" PRId64 " to child %" PRId64, iparent, nc.child[j])

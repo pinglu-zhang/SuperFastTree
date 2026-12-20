@@ -28,20 +28,20 @@
   - Pass **`-quote`** for FASTA/FASTQ inputs (quotes names in output Newick; note `superFastTree` cannot read quoted names back in via `-intree`), **or**
   - Sanitize IDs reversibly before alignment/tree inference (automated by `superphylo run --sanitize-ids auto`).
 
-### 5. `WARNING! ONLY X% NUCLEOTIDE CHARACTERS` / `IS THIS REALLY A PROTEIN ALIGNMENT?`
+### 5. Nucleotide character warnings
 - **Cause**: Forgot `-nt` on a DNA/RNA alignment, or accidentally passed `-nt` on a protein alignment.
-- **Fix**: Add `-nt` (and typically `-gtr`) for DNA/RNA; omit `-nt` for proteins.
+- Check the input alphabet. Use `-nt` for DNA or RNA and omit it for protein.
 
-### 6. `WARNING! This alignment consists of closely-related and very-long sequences`
-- **Cause**: Single-precision (`float`) branch-length floor (`5e-4`) is too coarse for long or near-identical sequences.
-- **Fix**: Add **`-double-precision`** (recommended for all serious phylogenetic runs).
+### 6. Very long, closely related sequences
+- Short branches can be difficult to resolve in single precision.
+- Inspect the alignment and compare a run with `-double-precision`.
 
 ---
 
 ## Frequently Asked Questions (FAQ)
 
 ### Does `-threads` change the resulting tree?
-No—for a fixed build, precision, `-seed`, and `-threads-level`, `superFastTree` produces deterministic results independent of `-threads`.
+For a comparison, hold the build, CPU or CUDA backend, precision, `-seed` and `-threads-level` fixed. The [AVX512 test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution) compares Newick bytes and Gamma summaries over several thread counts.
 
 ### Does `-ext AUTO` use GPU automatically?
 Yes, **if** `superFastTree` was compiled with `-DUSE_CUDA=ON` and a CUDA device is available at runtime. If you want CPU execution on a GPU machine, pass `-ext AVX512` or `-ext AVX2`.
@@ -51,5 +51,5 @@ Pass **`-quiet`**. Normal runs write **0 bytes** to `stderr` while still writing
 
 ### How does `superFastTree` fit into the `SuperPhylo` ecosystem?
 - **[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE)** generates ultra-large stratified perturbation alignments (`10K–1M+` sequences).
-- **superFastTree** infers deterministic, Gamma4-refined ML trees (CPU SIMD or CUDA GPU) for each replicate and optionally refits ML branch lengths (`-nome -mllen -intree`).
+- **superFastTree** infers a tree for each alignment and can refit branch lengths with `-nome -mllen -intree`.
 - **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)** orchestrates the end-to-end pipeline, builds `SuperMRE` (`Proj20`) consensus trees, and runs depth-stratified `EBC` vs `SH` false-confidence diagnostics.

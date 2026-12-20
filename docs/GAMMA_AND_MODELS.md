@@ -1,6 +1,6 @@
 # Gamma4 Search, Substitution Models & Determinism
 
-This guide explains the statistical models, discrete Gamma4 topology search, deterministic parallelism guarantees, and support values in **superFastTree**.
+Model selection and search settings affect both topology and branch lengths.
 
 ---
 
@@ -22,19 +22,21 @@ This guide explains the statistical models, discrete Gamma4 topology search, det
 
 In stock FastTree-2 / VeryFastTree, `-gamma` only rescales branch lengths and reports a final Gamma20 log-likelihood on a CAT-optimized topology.
 
-In **superFastTree**, passing **`-gamma`** on unconstrained ML trees enables **full discrete Gamma4 topology and branch-length refinement** (`src/GammaTree.cpp` / `src/operations/CudaGamma.cu`) after the initial CAT search:
+With ML enabled (`MLnniToDo > 0` or `-mllen`), `useGammaSearch()` tests `gammaLogLk && nRateCats > 1 && !nCons && nSeqs > 3`. This requires `-gamma`, more than one rate category, no active constraint columns and at least four unique sequences. The fixed-topology path skips the initial CAT topology search and Gamma topology moves. During ML processing, final gamma scaling is separately gated by `-gamma` and multiple rate categories.
+
+For an eligible topology search, the implementation in `src/GammaTree.cpp` performs the following steps.
 1. Compresses alignment columns into unique site patterns (`G4 patterns U/L`).
 2. Optimizes the discrete Gamma4 shape parameter (`alpha`) and branch lengths.
 3. Performs Gamma4 NNI passes, adaptive-radius SPR sweeps (complete search on smaller trees, rotating cut-partition search on ultra-large trees), five-branch split refinement, and controlled perturbation escapes.
 4. Computes SH-like local support values directly under Gamma4 and reports the final rescaled Gamma likelihood on the CAT rate grid.
 
-> **Recommendation**: For publication-grade phylogenies, always combine `-lg -gamma -double-precision` (protein) or `-nt -gtr -gamma -double-precision` (nucleotide).
+`-nome` disables ME NNIs and SPRs. Support uses ML when ML is active, otherwise minimum evolution. Use `-nosupport` to omit it.
 
 ---
 
 ## 3. Deterministic Parallel Execution
 
-Unlike OpenMP builds of FastTree-2 (where thread scheduling races alter search order and produce different trees across runs), **superFastTree is deterministic across thread counts**:
+On an AVX512 host, build with `-DUSE_AVX512=ON` and run `python3 tests/determinism.py build-avx512/superFastTree 1 2 4`. The script compares Newick bytes and Gamma summaries on seeded fixtures. Run `ctest --test-dir build-avx512 --output-on-failure` for the configured tests, including `tests/deterministic_math.cpp`. The portable CPU configuration does not register the AVX512 determinism test. Save the version, flags, thread counts, hashes and test output with each comparison.
 
 - For a fixed input, build, precision (`-double-precision`), `-seed`, and `-threads-level`, running with `-threads 1`, `4`, `8`, `16`, or `32` uses a **common search order and floating-point reduction order**.
 - **`-threads-level <0..4>`** (default `4`):
@@ -51,7 +53,7 @@ Unlike OpenMP builds of FastTree-2 (where thread scheduling races alter search o
 
 ## 4. Fast Exponential Approximation (`-fastexp`)
 
-- **`-fastexp 0`** *(default)*: Exact `libm` double-precision `exp()`. Recommended for `-double-precision` and bit-exact CPU/GPU parity.
+- `-fastexp 0` (default) uses deterministic exponential kernels for eligible double-precision computations, including the 20-state paths in `src/NeighbourJoining.tcc` and `src/operations/DeterministicExp20.h`.
 - **`-fastexp 1`**: Single-precision `libm` `expf()` (avoid with `-double-precision`).
 - **`-fastexp 2` / `3`**: Fast polynomial approximations (double / single precision) for extra CPU speed when exact `libm` parity is not required.
 
@@ -61,4 +63,4 @@ Unlike OpenMP builds of FastTree-2 (where thread scheduling races alter search o
 
 By default, `superFastTree` computes **SH-like local support values** (`1,000` site-likelihood resamples per split, ranging from `0` to `1`; adjust with `-boot N` or disable with `-nosupport`).
 
-> **Important methodological note for large trees (`> 10,000` sequences)**: SH-like local support tests only local NNI rearrangements on a *fixed* alignment and can be strongly overconfident on deep backbone splits (minor clade size `≥ 5%` of leaves). For rigorous deep-branch confidence assessment and consensus reconstruction across 25 alignment perturbations, pair `superFastTree` with **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)** (`SuperMUSCLE` + `superFastTree` + `SuperMRE` + depth-stratified `EBC` diagnostics).
+Local support compares nearby rearrangements on one alignment. To measure sensitivity to alignment changes, compare splits across replicate trees with [SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo).

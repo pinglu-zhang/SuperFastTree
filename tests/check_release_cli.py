@@ -1,0 +1,81 @@
+"""Check NEXUS selection, -intree validation and output handling on a release build."""
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def main():
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+
+        def run(*args, fail=False):
+            result = subprocess.run([binary, "-threads", "1", "-nt", *args],
+                                    cwd=root, capture_output=True, text=True, timeout=60)
+            if fail:
+                assert result.returncode > 0 and "superFastTree: error:" in result.stderr, result
+            else:
+                assert result.returncode == 0, result
+            return result.stdout
+
+        data = {"Aa": "ACGTACGTACGT", "Bb": "ACGTACGTACGA",
+                "Cc": "TCGTACGTACGA", "Dd": "TCGTAGGTACGA"}
+        fa, nex = root / "input.fa", root / "case.nex"
+        fa.write_text("".join(f">{key}\n{value}\n" for key, value in data.items()))
+        def check_options(*args, valid=False):
+            proc = subprocess.run([binary, "-threads", "1", *args, fa], cwd=root,
+                                  capture_output=True, text=True, timeout=60)
+            assert (proc.returncode == 0 if valid else proc.returncode > 0), proc
+            return proc.stderr
+
+        for flag in ("-close", "-refresh"):
+            for value in ("0", "1", "0.4bad", "nan"):
+                assert flag in check_options(flag, value)
+        for value in ("0", "4", "bad"):
+            assert "-mlacc" in check_options("-mlacc", value)
+        assert "-cat" in check_options("-cat", "abc")
+        for args in (("-nt", "-lg"), ("-nt", "-wag"), ("-lg", "-wag"), ("-gtr",)):
+            assert "superFastTree: error:" in check_options(*args)
+        for flag in ("-logdist", "-exactml", "-mlexact"):
+            err = check_options("-nt", "-close", "0.7", "-refresh", "0.8",
+                                "-mlacc", "3", flag, valid=True)
+            assert flag in err and "deprecated" in err, err
+
+        matrix = "".join(f"{key} {value}\n" for key, value in data.items())
+        nex.write_text("#NEXUS\nBegin Data;\nDimensions ntax=4 nchar=12;\nFormat datatype=dna;\nMatrix\n"
+                       + matrix + ";\nEnd;\nBegin Trees;\nTree First = [&U] ((Aa,Bb),Cc,Dd);\n"
+                       "Tree Other = ((Aa,Cc),\nBb,Dd);\nEnd;\n")
+        fixed = ["-nome", "-noml", "-nosupport", "-intree"]
+        first = run(*fixed, "*", nex)
+        assert all(label in first for label in data), first
+        assert first == run(*fixed, "*fIrSt", nex)
+        assert first != run(*fixed, "*OTHER", nex)
+        run(*fixed, "*missing", nex, fail=True)
+        run(*fixed, "*", fa, fail=True)
+        tree = root / "start.nwk"
+        run(*fixed, tree, fa, fail=True)
+        for text in ("", "((Aa,Bb),Cc,Dd", "((Aa,Bb,Cc),Dd);", "(Aa,Bb,Cc,Dd);",
+                     "((((((Aa,Bb),Cc),Dd))));", "((Aa,Bb),Cc);"):
+            tree.write_text(text)
+            run(*fixed, tree, fa, fail=True)
+        tree.write_text("((Aa,Bb),Cc,Dd);")
+        assert run(*fixed, tree, fa) == first
+
+        original = fa.read_bytes()
+        alias = root / "alias"
+        alias.symlink_to(fa)
+        for args in (("-out", fa), ("-log", alias), ("-out", "file", "-log", "./file")):
+            run(*args, fa, fail=True)
+        assert fa.read_bytes() == original
+        distances = root / "distances.txt"
+        assert not run("-makematrix", "-out", distances, fa).strip()
+        assert all(label in distances.read_text() for label in data)
+        if Path("/dev/full").exists():
+            for flag in ("-out", "-log"):
+                run("-makematrix", flag, "/dev/full", fa, fail=True)
+
+
+if __name__ == "__main__":
+    main()

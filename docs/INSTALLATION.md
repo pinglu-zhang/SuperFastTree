@@ -10,7 +10,7 @@ All third-party libraries (`CLI11`, `bxzstr`, `zlib`, `bzip2`, `robin-map`, `xxh
 | :--- | :--- |
 | **OS** | Linux (recommended), macOS, or Windows (MSVC) |
 | **CMake** | `3.5+` (`3.18+` recommended for CUDA builds) |
-| **C++ Compiler** | C++11 + OpenMP support: GCC `5+` (GCC `9+` recommended), Clang, or Visual Studio 2015+ |
+| **C++ Compiler** | C++11 with OpenMP. Linux CPU CI targets GCC 9 and the runner compiler. Use GCC 11+ for `-march=x86-64-v3`. |
 | **CUDA Toolkit** *(optional)* | CUDA Toolkit `11.8+` / `12.x` (`nvcc` + `libcudart`) for `-DUSE_CUDA=ON` |
 
 ---
@@ -31,8 +31,8 @@ Always use an out-of-source build directory (`-B build`) to keep the repository 
 Auto-detects the current CPU (`-march=native` on Linux/macOS):
 
 ```bash
-cmake -B build
-cmake --build build -j"$(nproc)"
+cmake -B build-cpu
+cmake --build build-cpu -j"$(nproc)"
 ```
 
 ### Option B: Portable CPU Build (HPC Clusters / Distribution)
@@ -40,32 +40,32 @@ cmake --build build -j"$(nproc)"
 Use `-DPORTABLE=ON` whenever the binary will run across heterogeneous x86_64 Linux nodes. It disables `-march=native` and compiles with `-march=x86-64-v3` (universal AVX2+FMA, preventing AVX-512 `Illegal instruction` crashes):
 
 ```bash
-cmake -B build -DPORTABLE=ON
-cmake --build build -j"$(nproc)"
+cmake -B build-portable -DPORTABLE=ON
+cmake --build build-portable -j"$(nproc)"
 ```
 
 ### Option C: Unified CPU + CUDA GPU Build
 
 ```bash
 # Single target GPU architecture (e.g. A100=80, RTX 4090/L40S=89, H100=90, RTX PRO 6000/Blackwell=120)
-cmake -B build_gpu -DUSE_CUDA=ON -DCUDA_ARCH=80
-cmake --build build_gpu -j"$(nproc)"
+cmake -B build-cuda -DUSE_CUDA=ON -DCUDA_ARCH=80
+cmake --build build-cuda -j"$(nproc)"
 
 # Portable CPU (-march=x86-64-v3) + multi-arch CUDA fatbin (75;80;86;89;90 by default)
-cmake -B build_gpu -DPORTABLE=ON -DUSE_CUDA=ON
-cmake --build build_gpu -j"$(nproc)"
+cmake -B build-cuda-portable -DPORTABLE=ON -DUSE_CUDA=ON
+cmake --build build-cuda-portable -j"$(nproc)"
 
 # Custom multi-arch list including Blackwell (CUDA 12.8+)
-cmake -B build_gpu -DPORTABLE=ON -DUSE_CUDA=ON -DCUDA_ARCH="75;80;86;89;90;120"
-cmake --build build_gpu -j"$(nproc)"
+cmake -B build-cuda-custom -DPORTABLE=ON -DUSE_CUDA=ON -DCUDA_ARCH="75;80;86;89;90;120"
+cmake --build build-cuda-custom -j"$(nproc)"
 ```
 
 ### Option D: Explicit SIMD Flags (Without `-march=native`)
 
 ```bash
-cmake -B build -DUSE_NATIVE=OFF -DUSE_AVX512=ON   # AVX-512
-cmake -B build -DUSE_NATIVE=OFF -DUSE_AVX2=ON     # AVX2
-cmake -B build -DUSE_NATIVE=OFF -DUSE_SSE4=ON     # SSE4.1
+cmake -B build-avx512 -DUSE_NATIVE=OFF -DUSE_AVX512=ON   # AVX-512
+cmake -B build-avx2 -DUSE_NATIVE=OFF -DUSE_AVX2=ON     # AVX2
+cmake -B build-sse4 -DUSE_NATIVE=OFF -DUSE_SSE4=ON     # SSE4.1
 ```
 
 ### All CMake Configuration Options
@@ -85,11 +85,12 @@ cmake -B build -DUSE_NATIVE=OFF -DUSE_SSE4=ON     # SSE4.1
 ## 3. Installing to `PATH`
 
 ```bash
-# System-wide (/usr/local/bin + manpage)
-sudo cmake --install build --prefix /usr/local
-
-# User-local (no root required)
-cmake --install build --prefix "$HOME/.local"
+# Choose the one directory matching the build above.
+cmake --install build-cpu --prefix "$HOME/.local"
+# cmake --install build-portable --prefix "$HOME/.local"
+# cmake --install build-cuda --prefix "$HOME/.local"
+# cmake --install build-cuda-portable --prefix "$HOME/.local"
+# cmake --install build-cuda-custom --prefix "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -122,9 +123,40 @@ docker run --rm --gpus all -v "$PWD:/data" superfasttree:cuda \
 
 ```bash
 # Check version and compiled backends
-./build/superFastTree --version
+./build-cpu/superFastTree --version
 
 # Run all compiled CTest targets (CPU: profile_reductions, deterministic_math, gamma_tree;
 # CUDA adds: cuda_gamma, cuda_likelihood, cuda_minimum, cuda_joining, cuda_quartets, cuda_parity)
-ctest --test-dir build --output-on-failure
+ctest --test-dir build-cpu --output-on-failure
 ```
+
+## Install all three repositories
+
+Start in an empty directory on Linux x86-64 with Git, GNU Make, GNU patch, CMake, GCC 11+ with OpenMP and Python 3.9+ with venv. SuperPhylo uses C++17 with [floating-point `std::from_chars`](https://gcc.gnu.org/gcc-11/changes.html). The tree engine itself uses C++11. These independent clones build CPU executables for the current host.
+
+```bash
+PREFIX="$HOME/.local"
+git clone https://github.com/pinglu-zhang/SuperMUSCLE.git muscle
+git clone https://github.com/pinglu-zhang/SuperFastTree.git superFastTree
+git clone https://github.com/pinglu-zhang/SuperPhylo.git SuperPhylo
+
+make -C muscle -j"$(nproc)" CPU_ONLY=1
+make -C muscle install PREFIX="$PREFIX"
+cmake -S superFastTree -B superFastTree/build-cpu -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=OFF
+cmake --build superFastTree/build-cpu --parallel "$(nproc)"
+cmake --install superFastTree/build-cpu --prefix "$PREFIX"
+make -C SuperPhylo -j"$(nproc)"
+make -C SuperPhylo install PREFIX="$PREFIX"
+
+python3 -m venv "$PREFIX/share/superphylo/venv"
+"$PREFIX/share/superphylo/venv/bin/python" -m pip install ./SuperPhylo
+export PATH="$PREFIX/share/superphylo/venv/bin:$PREFIX/bin:$PATH"
+supermuscle -version
+superFastTree --version
+supermre --version
+superphylo-diag --version
+superphylo --version
+superphylo check --strict
+```
+
+Keep both PATH entries in future shells. `check --strict` verifies the required executable identities. Inspect `ready_gpu` separately for CUDA. To test the three source trees together on an x86-64-v3 host, run `bash SuperPhylo/tests/verify_release.sh cpu` from the parent directory.
