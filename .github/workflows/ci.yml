@@ -25,8 +25,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-9
           cmake -S . -B build-cpu -DCMAKE_CXX_COMPILER=g++-9 -DUSE_CUDA=OFF
-          cmake --build build-cpu --target superFastTree --parallel "$(nproc)"
-          python3 tests/check_release_cli.py ./build-cpu/superFastTree
+          cmake --build build-cpu --target superfasttree --parallel "$(nproc)"
+          python3 tests/check_release_cli.py ./build-cpu/superfasttree
 
   build-and-test:
     name: Linux x86_64 (Portable AVX2/FMA + CTest)
@@ -42,11 +42,11 @@ jobs:
 
       - name: Verify CLI (-version, -h, -quiet) and CTest suite
         run: |
-          ./build/superFastTree --version
-          ./build/superFastTree -h | head -n 20
+          ./build/superfasttree --version
+          ./build/superfasttree -h | head -n 20
           ctest --test-dir build --output-on-failure
           printf '>A\nMKTLLVVVAA\n>B\nMKTLLVVVAG\n>C\nMKTIIVVVAA\n>D\nMKAIIVVVAG\n>E\nMRAIIVVVGG\n' > /tmp/toy.fa
-          ./build/superFastTree -lg -gamma -double-precision -threads 2 -quiet -out /tmp/toy.nwk /tmp/toy.fa 2> /tmp/quiet.err
+          ./build/superfasttree -lg -gamma -double-precision -threads 2 -quiet -out /tmp/toy.nwk /tmp/toy.fa 2> /tmp/quiet.err
           test -s /tmp/toy.nwk
           test "$(wc -c < /tmp/quiet.err)" -eq 0
 
@@ -54,11 +54,11 @@ jobs:
         run: |
           prefix=$(mktemp -d)
           cmake --install build --prefix "$prefix"
-          "$prefix/bin/superFastTree" --version
-          python3 tests/check_release_cli.py "$prefix/bin/superFastTree"
+          "$prefix/bin/superfasttree" --version
+          python3 tests/check_release_cli.py "$prefix/bin/superfasttree"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: superFastTree-linux-x86_64-cpu
-          path: build/superFastTree
+          name: superfasttree-linux-x86_64-cpu
+          path: build/superfasttree

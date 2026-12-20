@@ -31,19 +31,19 @@ cmake --build build-cuda-portable -j"$(nproc)"
 The log starts with `Command:`. Check the following version and backend line for the selected extension.
 
 ```text
-Command: superFastTree -ext CUDA -double-precision -threads 16 input.afa
-superFastTree Version 1.0.0 (based on VeryFastTree 4.0.5) (OpenMP, AVX2, CUDA) Double precision with CUDA using threads(16) level 4 deterministic
+Command: superfasttree -ext CUDA -double-precision -threads 16 input.afa
+SuperFastTree Version 1.0.0 (based on VeryFastTree 4.0.5) (OpenMP, AVX2, CUDA) Double precision with CUDA using threads(16) level 4 deterministic
 ```
 
 ---
 
 ## 3. Selecting GPUs & Running Multi-GPU Ensembles
 
-Use `CUDA_VISIBLE_DEVICES` to bind each `superFastTree` process to a specific GPU.
+Use `CUDA_VISIBLE_DEVICES` to bind each `superfasttree` process to a specific GPU.
 
 ```bash
 # Run on GPU 1 with 16 host OpenMP threads
-CUDA_VISIBLE_DEVICES=1 ./build-cuda/superFastTree \
+CUDA_VISIBLE_DEVICES=1 ./build-cuda/superfasttree \
   -lg -gamma -double-precision -threads 16 -ext CUDA \
   -out tree.nwk alignment.afa
 ```
@@ -54,9 +54,9 @@ To schedule one tree per GPU, run `superphylo run --msa trimmed_dir/ -o phylo_ou
 
 ```bash
 # Example: schedule 3 trees concurrently across GPUs 0, 1, 2
-CUDA_VISIBLE_DEVICES=0 superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -out t0.nwk rep0.afa &
-CUDA_VISIBLE_DEVICES=1 superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -out t1.nwk rep1.afa &
-CUDA_VISIBLE_DEVICES=2 superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -out t2.nwk rep2.afa &
+CUDA_VISIBLE_DEVICES=0 superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out t0.nwk rep0.afa &
+CUDA_VISIBLE_DEVICES=1 superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out t1.nwk rep1.afa &
+CUDA_VISIBLE_DEVICES=2 superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out t2.nwk rep2.afa &
 wait
 ```
 

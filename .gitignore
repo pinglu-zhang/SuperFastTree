@@ -17,6 +17,7 @@ Testing/
 *.so
 *.dylib
 *.exe
+superfasttree
 superFastTree
 
 # Python & IDE caches

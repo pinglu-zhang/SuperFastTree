@@ -1,6 +1,6 @@
 """Compare unmodified Newick bytes and Gamma summaries in an AVX512 build.
 
-Run with python3 tests/determinism.py /path/to/superFastTree [thread counts...].
+Run with python3 tests/determinism.py /path/to/superfasttree [thread counts...].
 """
 
 import hashlib

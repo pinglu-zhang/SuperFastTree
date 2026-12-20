@@ -1,4 +1,4 @@
-# superFastTree Docker image (Linux x86_64)
+# SuperFastTree Docker image (Linux x86_64)
 #
 # Portable CPU build (default):
 #   docker build -t superfasttree:latest .
@@ -37,8 +37,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /usr/local/bin/superFastTree /usr/local/bin/superFastTree
-COPY --from=builder /usr/local/share/man/man1/superFastTree.1 /usr/local/share/man/man1/superFastTree.1
+COPY --from=builder /usr/local/bin/superfasttree /usr/local/bin/superfasttree
+COPY --from=builder /usr/local/share/man/man1/superfasttree.1 /usr/local/share/man/man1/superfasttree.1
 
-ENTRYPOINT ["superFastTree"]
+ENTRYPOINT ["superfasttree"]
 CMD ["-h"]

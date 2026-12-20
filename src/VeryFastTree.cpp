@@ -86,7 +86,7 @@ void VeryFastTree::settings(std::ostream &log) {
     }
 
     if (!options.transitionFile.empty()) {
-        log << "Warning: custom matrices may create numerical problems for single-precision superFastTree.\n"
+        log << "Warning: custom matrices may create numerical problems for single-precision SuperFastTree.\n"
                "You may want to use with -double-precision\n";
     }
 

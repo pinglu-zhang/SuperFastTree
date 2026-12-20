@@ -1,6 +1,6 @@
 # User Guide
 
-superFastTree accepts FastTree-style arguments for CPU and CUDA tree inference.
+SuperFastTree accepts FastTree-style arguments for CPU and CUDA tree inference.
 
 ---
 
@@ -18,26 +18,26 @@ superFastTree accepts FastTree-style arguments for CPU and CUDA tree inference.
 ### High-Accuracy Protein Tree (Recommended Default for Viral/Protein Phylogenies)
 
 ```bash
-superFastTree -lg -gamma -double-precision -threads 16 -out tree.nwk protein_aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -out tree.nwk protein_aln.afa
 ```
 
 ### High-Accuracy Nucleotide Tree (`GTR + Gamma4`)
 
 ```bash
-superFastTree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
+superfasttree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
 ```
 
 ### Selecting a Specific Backend (`-ext`)
 
 ```bash
 # Automatic (uses CUDA if built with CUDA and a GPU is present; else widest CPU SIMD)
-superFastTree -lg -gamma -double-precision -threads 16 -out tree.nwk aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -out tree.nwk aln.afa
 
 # Force CPU AVX2 even on a GPU node
-superFastTree -lg -gamma -double-precision -threads 16 -ext AVX2 -out tree.nwk aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -ext AVX2 -out tree.nwk aln.afa
 
 # Require CUDA explicitly (fails fast if no GPU is available)
-superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk aln.afa
 ```
 
 ### Optimizing ML Branch Lengths on a Fixed Topology (e.g., SuperMRE Consensus)
@@ -45,7 +45,7 @@ superFastTree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk a
 Combine `-intree`, `-nome`, and `-mllen` to refit maximum-likelihood branch lengths without changing topology:
 
 ```bash
-superFastTree -nome -mllen -intree consensus.nwk \
+superfasttree -nome -mllen -intree consensus.nwk \
   -lg -gamma -double-precision -threads 16 \
   -out consensus_mllen.nwk trimmed_aln.afa
 ```
@@ -56,10 +56,10 @@ superFastTree -nome -mllen -intree consensus.nwk \
 
 ```bash
 # Speed up neighbor joining & cut peak memory for >50K taxa
-superFastTree -lg -gamma -double-precision -fastest -threads 32 -out big_tree.nwk big_aln.afa
+superfasttree -lg -gamma -double-precision -fastest -threads 32 -out big_tree.nwk big_aln.afa
 
 # If host RAM is tight, spill static profile arrays to a fast scratch directory (NVMe/SSD)
-superFastTree -lg -gamma -double-precision -threads 32 \
+superfasttree -lg -gamma -double-precision -threads 32 \
   -disk-computing -disk-computing-path /scratch/sft_tmp \
   -out big_tree.nwk big_aln.afa
 ```
@@ -68,19 +68,19 @@ superFastTree -lg -gamma -double-precision -threads 32 \
 
 ```bash
 # Completely silent stderr (0 bytes during normal execution)
-superFastTree -lg -gamma -double-precision -threads 16 -quiet -out tree.nwk aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -quiet -out tree.nwk aln.afa
 
 # Silent stderr while saving full model details, intermediate trees & per-site rates to run.log
-superFastTree -lg -gamma -double-precision -threads 16 -quiet -log run.log -out tree.nwk aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -quiet -log run.log -out tree.nwk aln.afa
 
 # Verbose per-stage timing breakdown (adds SFT timing lines)
-superFastTree -lg -gamma -double-precision -threads 16 -verbose 2 -log run.log -out tree.nwk aln.afa
+superfasttree -lg -gamma -double-precision -threads 16 -verbose 2 -log run.log -out tree.nwk aln.afa
 ```
 
 ### Constrained Topology Search (`-constraints`)
 
 ```bash
-superFastTree -lg -gamma -double-precision -threads 16 \
+superfasttree -lg -gamma -double-precision -threads 16 \
   -constraints constraints.fa -constraintWeight 100.0 \
   -out constrained.nwk aln.afa
 ```
@@ -89,7 +89,7 @@ superFastTree -lg -gamma -double-precision -threads 16 \
 
 ## 3. Complete Common Option Reference
 
-Run `superFastTree -h` for common options or `superFastTree -expert` for the full option list.
+Run `superfasttree -h` for common options or `superfasttree -expert` for the full option list.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |

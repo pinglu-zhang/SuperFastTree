@@ -25,7 +25,7 @@
 ### 4. Sequence names with colons (`:`), spaces, or parentheses get truncated in Newick output
 - **Cause**: Unquoted FASTA headers containing Newick metacharacters (e.g., `seq1:75-340`) are split at the first whitespace or break unquoted Newick syntax.
 - **Fix**:
-  - Pass **`-quote`** for FASTA/FASTQ inputs (quotes names in output Newick; note `superFastTree` cannot read quoted names back in via `-intree`), **or**
+  - Pass **`-quote`** for FASTA/FASTQ inputs (quotes names in output Newick; note `SuperFastTree` cannot read quoted names back in via `-intree`), **or**
   - Sanitize IDs reversibly before alignment/tree inference (automated by `superphylo run --sanitize-ids auto`).
 
 ### 5. Nucleotide character warnings
@@ -44,12 +44,12 @@
 For a comparison, hold the build, CPU or CUDA backend, precision, `-seed` and `-threads-level` fixed. The [AVX512 test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution) compares Newick bytes and Gamma summaries over several thread counts.
 
 ### Does `-ext AUTO` use GPU automatically?
-Yes, **if** `superFastTree` was compiled with `-DUSE_CUDA=ON` and a CUDA device is available at runtime. If you want CPU execution on a GPU machine, pass `-ext AVX512` or `-ext AVX2`.
+Yes, **if** `SuperFastTree` was compiled with `-DUSE_CUDA=ON` and a CUDA device is available at runtime. If you want CPU execution on a GPU machine, pass `-ext AVX512` or `-ext AVX2`.
 
 ### How do I suppress all stderr output in automated pipelines?
 Pass **`-quiet`**. Normal runs write **0 bytes** to `stderr` while still writing the tree to `-out` (or `stdout`). If you combine `-quiet -log run.log`, logs go exclusively to `run.log` without polluting `stderr`.
 
-### How does `superFastTree` fit into the `SuperPhylo` ecosystem?
+### How does `SuperFastTree` fit into the `SuperPhylo` ecosystem?
 - **[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE)** generates ultra-large stratified perturbation alignments (`10K–1M+` sequences).
-- **superFastTree** infers a tree for each alignment and can refit branch lengths with `-nome -mllen -intree`.
+- **SuperFastTree** infers a tree for each alignment and can refit branch lengths with `-nome -mllen -intree`.
 - **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)** orchestrates the end-to-end pipeline, builds `SuperMRE` (`Proj20`) consensus trees, and runs depth-stratified `EBC` vs `SH` false-confidence diagnostics.

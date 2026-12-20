@@ -1,12 +1,12 @@
-# Contributing to superFastTree
+# Contributing to SuperFastTree
 
-Thank you for your interest in contributing to **superFastTree**!
+Thank you for your interest in contributing to **SuperFastTree**!
 
 ## Reporting Issues
 
 Please open an issue at <https://github.com/pinglu-zhang/SuperFastTree/issues> and include:
 
-1. Output of `superFastTree --version`
+1. Output of `superfasttree --version`
 2. Exact command line used (and `-log` file if applicable)
 3. OS, CPU model, compiler (`g++ --version`), CMake configuration flags, and GPU/CUDA version (`nvidia-smi`, `nvcc --version`) if using CUDA
 4. Minimal reproducible alignment (if possible)
@@ -21,4 +21,4 @@ Please open an issue at <https://github.com/pinglu-zhang/SuperFastTree/issues> a
 
 ## License
 
-By contributing to superFastTree, you agree that your contributions will be licensed under the **GNU General Public License v3.0** (see [`LICENSE`](LICENSE)).
+By contributing to SuperFastTree, you agree that your contributions will be licensed under the **GNU General Public License v3.0** (see [`LICENSE`](LICENSE)).
