@@ -4,6 +4,10 @@
 #include "src/VeryFastTree.h"
 #include "src/Utils.h"
 #include <cmath>
+#include <cerrno>
+#include <cstring>
+#include <cstdlib>
+#include <sys/stat.h>
 #include <bxzstr.hpp>
 
 std::string isNotEmpty(const std::string &input) {
@@ -19,7 +23,8 @@ struct Min : CLI::Validator {
     Min(T min, bool equals = true) {
         func = [min, equals](std::string input) {
             T val;
-            CLI::detail::lexical_cast(input, val);
+            if (!CLI::detail::lexical_cast(input, val) || !std::isfinite(val))
+                return std::string("Expected a finite number, got ") + input;
             if (val < min)
                 return "Min value " + std::to_string(min);
 
@@ -33,8 +38,8 @@ struct Min : CLI::Validator {
 };
 
 void setDeprecated(CLI::Option *op) {
-    op->check([&op](const std::string &in) {
-        std::cerr << "Warning: " << op->get_name() << " is a deprecated option and it has no effect" << std::endl;
+    op->check([op](const std::string &in) {
+        std::cerr << "Warning: " << op->get_name() << " is deprecated and has no effect" << std::endl;
         return "";
     });
 }
@@ -184,7 +189,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     topo_description << "  rounds of minimum-evolution nearest-neighbor interchanges (NNI)," << std::endl;
     topo_description << "  where N is the number of unique sequences, 2 rounds of" << std::endl;
     topo_description << "  subtree-prune-regraft (SPR) moves (also min. evo.), and" << std::endl;
-    topo_description << "  up to 2*log(N) rounds of maximum-likelihood NNIs." << std::endl;
+    topo_description << "  up to 2*log2(N) rounds of maximum-likelihood NNIs." << std::endl;
 
     auto topo = topo_description.str();
 
@@ -204,7 +209,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     app.add_option("-mlacc", options.mlAccuracy, "Use -mlacc 2 or -mlacc 3 to always optimize all 5 branches at each"
                                                  " NNI, and to optimize all 5 branches in 2 or 3 rounds")->
-            check(Min(1))->group(topo);
+            check(CLI::Range(1, 3))->group(topo);
 
     app.add_flag_function("-mllen", [&options](size_t) {
                               options.MLnni = 0;
@@ -295,9 +300,9 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     support_description << "Support value options:" << std::endl;
     support_description << "  By default, superFastTree computes local support values by resampling the site"
                         << std::endl;
-    support_description << "  likelihoods 1,000 times and the Shimodaira Hasegawa test. If you specify -nome,"
+    support_description << "  likelihoods 1,000 times (SH-like support). With ML disabled, support uses"
                         << std::endl;
-    support_description << "  it will compute minimum-evolution bootstrap supports instead" << std::endl;
+    support_description << "  minimum-evolution bootstrapping. -nome disables ME NNIs and SPRs." << std::endl;
     support_description << "  In either case, the support values are proportions ranging from 0 to 1" << std::endl;
 
     auto support = support_description.str();
@@ -332,8 +337,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     app.add_flag_function("-slow", [&options](size_t) {
                               options.slow = true;
                           },
-                          "exhaustive search (like NJ or BIONJ, but different gap handling) -slow takes half an hour"
-                          " instead of 8 seconds for 1,250 proteins")->group(search);
+                          "exhaustive search with gap handling specific to superFastTree")->group(search);
 
     app.add_flag_function("-fastest", [&options](size_t) {
                               options.fastest = true;
@@ -377,7 +381,8 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
         if (options.tophitsMult <= 0) {
             return "Cannot use -close unless -top is set above 0";
         }
-        if (options.tophitsClose <= 0 || options.tophitsClose >= 1) {
+        double value;
+        if (!CLI::detail::lexical_cast(in, value) || !(value > 0 && value < 1)) {
             return "-close argument must be between 0 and 1";
         }
         return "";
@@ -391,7 +396,8 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
         if (options.tophitsMult <= 0) {
             return "Cannot use -refresh unless -top is set above 0";
         }
-        if (options.tophitsRefresh <= 0 || options.tophitsRefresh >= 1) {
+        double value;
+        if (!CLI::detail::lexical_cast(in, value) || !(value > 0 && value < 1)) {
             return "-refresh argument must be between 0 and 1";
         }
         return "";
@@ -471,7 +477,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     app.add_option("-fastexp", options.fastexp,
                    "to select an alternative implementation for the exponential function exp(x), which has "
-                   "a significant impact on performance. Options: 0 - built-in math library with double precision "
+                   "a significant impact on performance. Options: 0 - double precision with deterministic kernels where available "
                    "(default), 1 - built-in math library with simple precision (not recommended with "
                    "-double-precision option), 2 - fast implementation to compute an approximation of "
                    "exp(x) using double precision, and 3 - fast implementation to compute an approximation "
@@ -586,7 +592,37 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
 }
 
 
-int main(int argc, char *argv[]) {
+// Resolve the parent too, since two new destinations may not exist yet.
+static std::string normalizedPath(const std::string &path) {
+#ifdef _WIN32
+    char *resolved = _fullpath(nullptr, path.c_str(), 0);
+    std::string result = resolved ? resolved : path;
+    std::free(resolved);
+    for (char &c : result) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return result;
+#else
+    const auto slash = path.rfind('/');
+    std::string dir = slash == path.npos ? "." : path.substr(0, slash + 1);
+    char *resolved = realpath(dir.c_str(), nullptr);
+    if (!resolved) return path;
+    std::string result(resolved);
+    std::free(resolved);
+    return result + "/" + path.substr(slash == path.npos ? 0 : slash + 1);
+#endif
+}
+
+static void checkPaths(const std::string &a, const std::string &b) {
+    if (a.empty() || b.empty()) return;
+    bool same = normalizedPath(a) == normalizedPath(b);
+#ifndef _WIN32
+    struct stat sa, sb;
+    same = same || (stat(a.c_str(), &sa) == 0 && stat(b.c_str(), &sb) == 0 &&
+                    sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino);
+#endif
+    if (same) throw std::invalid_argument("Conflicting file paths " + a + " and " + b);
+}
+
+int main(int argc, char *argv[]) try {
     veryfasttree::Options options;
     std::string name = veryfasttree::Constants::name;
     std::string version = veryfasttree::Constants::version;
@@ -614,6 +650,25 @@ int main(int argc, char *argv[]) {
         CLI11_PARSE(app2, "-h", false);
     }
 
+    const int proteins = int(options.bUseLg) + int(options.bUseWag) + int(!options.transitionFile.empty());
+    if (options.nCodes == 4 && proteins)
+        throw std::invalid_argument("-nt is incompatible with -lg, -wag and -trans");
+    if (proteins > 1)
+        throw std::invalid_argument("Choose only one of -lg, -wag and -trans");
+    if (options.nCodes != 4 && options.bUseGtr)
+        throw std::invalid_argument("-gtr, -gtrrates and -gtrfreq require -nt");
+    if (options.tophitsMult <= 0 && (app.count("-close") || app.count("-refresh")))
+        throw std::invalid_argument("-close and -refresh require enabled top hits");
+
+    checkPaths(options.outFileName, options.logFileName);
+    for (const auto &input : {options.inFileName, options.constraintsFile, options.transitionFile,
+                              options.intreeFile.find('*') == 0 ? std::string() : options.intreeFile}) {
+        checkPaths(input, options.outFileName);
+        checkPaths(input, options.logFileName);
+    }
+    if (options.makeMatrix && !options.intreeFile.empty()) {
+        throw std::invalid_argument("-makematrix does not accept -intree");
+    }
     std::ifstream finput;
     std::ofstream foutput;
     std::ofstream log;
@@ -625,8 +680,7 @@ int main(int argc, char *argv[]) {
     } else {
         finput.open(options.inFileName);
         if (finput.fail()) {
-            std::cerr << "Couldn't open the input file! " << options.inFileName << std::endl;
-            return EXIT_FAILURE;
+            throw std::runtime_error("Cannot open input file " + options.inFileName + ": " + std::strerror(errno));
         }
     }
 
@@ -635,18 +689,18 @@ int main(int argc, char *argv[]) {
     } else {
         foutput.open(options.outFileName);
         if (foutput.fail()) {
-            std::cerr << "Couldn't open the output file! " << options.outFileName << std::endl;
-            return EXIT_FAILURE;
+            throw std::runtime_error("Cannot open output file " + options.outFileName + ": " + std::strerror(errno));
         }
     }
 
     if (options.logFileName.empty()) {
         log.setstate(std::ios_base::badbit);
     } else {
+        // Opening the output may have resolved a dangling link shared with the log.
+        checkPaths(options.outFileName, options.logFileName);
         log.open(options.logFileName, std::ios::out | std::ios::trunc);
         if (log.fail()) {
-            std::cerr << "Couldn't open the log file! " << options.logFileName << std::endl;
-            return EXIT_FAILURE;
+            throw std::runtime_error("Cannot open log file " + options.logFileName + ": " + std::strerror(errno));
         }
     }
 
@@ -661,12 +715,18 @@ int main(int argc, char *argv[]) {
 
     bxz::istream input(finput ? finput : std::cin);
     std::ostream &output = foutput ? foutput : std::cout;
-    try {
-        fastTree.run(input, output, applog);
-    } catch (std::invalid_argument &ex) {
-        std::cerr << ex.what() << std::endl;
-        return EXIT_FAILURE;
+    fastTree.run(input, output, applog);
+    output.flush();
+    if (foutput.is_open()) foutput.close();
+    if (log.is_open()) {
+        applog.flush();
+        log.flush();
+        log.close();
+        if (!log || !applog) throw std::runtime_error("Cannot write log " + options.logFileName);
     }
-
+    if (!output) throw std::runtime_error("Cannot write output " + options.outFileName);
     return EXIT_SUCCESS;
+} catch (const std::exception &ex) {
+    std::cerr << "superFastTree: error: " << ex.what() << std::endl;
+    return EXIT_FAILURE;
 }

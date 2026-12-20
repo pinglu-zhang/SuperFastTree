@@ -10,9 +10,9 @@ All notable changes to **superFastTree** are documented in this file.
 - **Discrete Gamma4 Topology & Branch-Length Search (`-gamma`)**:
   - Full unconstrained discrete Gamma4 NNI, rotating/complete SPR, five-branch split refinement, and perturbation search on both CPU (OpenMP/SIMD) and CUDA GPU backends (`src/GammaTree.cpp`, `src/operations/CudaGamma.cu`).
 - **Deterministic Multi-Core & CUDA GPU Acceleration**:
-  - Thread-count-invariant deterministic search order and floating-point reduction order across CPU workers (`-threads`, `-threads-level 0..4`, `-seed`).
-  - Bit-exact, memory-bounded CUDA kernels for neighbor-joining, top-hits, likelihoods, ordered quartets, SH-like supports, and Gamma4 refinement (`src/operations/Cuda*.cu`), validated through 510K-taxon runs and a dedicated CTest CUDA parity suite.
-  - On-demand tip derivative computation and G4 slab management to minimize peak VRAM and host RAM on 100K–500K+ taxon alignments.
+  - `tests/determinism.py` compares Newick bytes and Gamma summaries across thread counts on AVX512 builds.
+  - CUDA operations for joining, likelihoods, quartets, local supports and Gamma refinement. See `tests/cuda_*` and the [CTest instructions](docs/GPU_GUIDE.md).
+  - On-demand derivatives and slab allocation for Gamma4.
 - **Release Polish, CLI & Packaging**:
   - Added `-version` / `--version` option and updated version string to `1.0.0 (based on VeryFastTree 4.0.5)`.
   - Fixed `-quiet` so normal runs emit zero bytes to `stderr` (while `-quiet -log <file>` writes exclusively to the log file).

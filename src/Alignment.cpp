@@ -60,7 +60,12 @@ void Alignment::readAlignment() {
     };
 
     readline(fp, buf);
-    if (buf.find("#NEXUS") == 0) {
+    tree.clear();
+    auto lower = [](std::string s) {
+        for (char &c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    if (lower(buf.substr(0, 6)) == "#nexus") {
         /* It is a Nexus file */
         int64_t ntax = -1, nchar = -1;
         bool interleave = false;
@@ -68,77 +73,69 @@ void Alignment::readAlignment() {
         char fgap = '-';
         char fmatchchar = '.';
 
-        auto readValue = [&buf](const std::string &name) {
-            int64_t pos = buf.find(name);
-            pos += name.size();
-            while (isspace(buf[pos])) { pos++; }
-            if (buf[pos++] != '=') { return (int64_t) -1; }
-            while (isspace(buf[pos])) { pos++; }
-            return pos;
+        auto readValue = [&buf](const std::string &name) -> int64_t {
+            auto pos = buf.find(name);
+            if (pos == buf.npos) return -1;
+            pos = buf.find_first_not_of(" \t", pos + name.size());
+            if (pos == buf.npos || buf[pos] != '=') return -1;
+            pos = buf.find_first_not_of(" \t", pos + 1);
+            return pos == buf.npos ? -1 : int64_t(pos);
         };
 
         auto readTrees = [&]() {
             std::unordered_map<std::string, std::string> translate;
-            while (readline(fp, buf)) {
-                std::for_each(buf.begin(), buf.end(), [](char &c) { c = std::tolower(c); });
-                if (buf.find("translate") != buf.npos) {
-                    int64_t pos = 0, pos2;
-                    while (readline(fp, buf) && buf.find(";") == buf.npos) {
-                        while (isspace(buf[pos])) { pos++; }
-                        pos2 = pos;
-                        while (!isspace(buf[pos2]) && pos2 < (int64_t) buf.size()) { pos2++; }
-                        std::string key = buf.substr(pos, pos2 - pos);
-                        pos = pos2;
-                        while (isspace(buf[pos])) { pos++; }
-                        pos2 = buf.find(",");
-                        if (pos2 == (int64_t) buf.npos) {
-                            pos2 = buf.size() + 1;
+            std::string statement;
+            while (std::getline(fp, statement, ';')) {
+                std::istringstream words(statement);
+                std::string command;
+                words >> command;
+                command = lower(command);
+                if (command == "end" || command == "endblock") break;
+                if (options.intreeFile.empty() || options.intreeFile[0] != '*' || !tree.empty()) continue;
+                if (command == "translate") {
+                    std::string entry;
+                    while (std::getline(words, entry, ',')) {
+                        std::istringstream pair(entry);
+                        std::string key, value;
+                        if (!(pair >> key >> value)) {
+                            throw std::invalid_argument("Malformed NEXUS translate entry");
                         }
-                        pos2--;
-                        while (isspace(buf[pos2])) { pos2--; }
-                        std::string value = buf.substr(pos, pos2 - pos);
-                        if (!key.empty() && !value.empty()) {
-                            translate[key] = value;
-                        }
+                        translate[key] = value;
                     }
-                } else if (buf.find("tree") != buf.npos && !options.intreeFile.empty() &&
-                           options.intreeFile[0] == '*' && this->tree.empty()) {
-                    int64_t pos = buf.find("tree");
-                    int64_t pos2 = buf.find("=");
-                    if (pos == (int64_t) buf.npos || pos2 == (int64_t) buf.npos) {
-                        continue;
-                    }
-                    pos += 4;
-                    pos2--;
-                    while (isspace(buf[pos])) { pos++; }
-                    while (isspace(buf[pos2])) { pos2--; }
-                    std::string name = buf.substr(pos, pos2 - pos + 1);
-                    if (options.intreeFile.substr(1) != name || options.intreeFile.size() == 1) {
-                        continue;
-                    }
-                    pos = buf.find("(");
-                    pos2 = buf.rfind(")");
-                    if (pos == (int64_t) buf.npos || pos2 == (int64_t) buf.npos) {
-                        continue;
-                    }
-                    std::string tree = buf.substr(pos, pos2 - pos);
-                    if (!translate.empty()) {
-                        for (auto &entry: translate) {
-                            int64_t pos = 0;
-                            while ((pos = tree.find(entry.first, pos + 1)) != (int64_t) tree.npos) {
-                                char prev = tree[pos - 1];
-                                char next = tree[pos + entry.first.size()];
-                                if ((prev == '(' || prev == ',' || prev == ':' || prev == ')') &&
-                                    (next == '(' || next == ',' || next == ':' || next == ')')) {
-                                    tree.replace(pos, entry.first.size(), entry.second);
-                                }
-                            }
-                        }
-                    }
-                    this->tree = tree;
-                } else if (buf.find("end;") != buf.npos) {
-                    break;
+                    continue;
                 }
+                if (command != "tree" && command != "utree") continue;
+                const auto eq = statement.find('=');
+                std::string name;
+                std::getline(words, name, '=');
+                const auto start = name.find_first_not_of(" \n\r\t*");
+                if (start == name.npos) continue;
+                name = name.substr(start, name.find_last_not_of(" \n\r\t") - start + 1);
+                if (options.intreeFile.size() > 1 && lower(options.intreeFile.substr(1)) != lower(name)) continue;
+                const auto pos = statement.find('(', eq);
+                const auto pos2 = statement.rfind(')');
+                if (fp.eof() || pos == statement.npos || pos2 == statement.npos || pos2 <= pos) {
+                    throw std::invalid_argument("Malformed NEXUS starting tree " + name);
+                }
+                tree = statement.substr(pos, pos2 - pos + 1);
+                // Translate leaf tokens once, leaving branch lengths and internal labels intact.
+                if (!translate.empty()) {
+                    std::string mapped;
+                    size_t cursor = 0, delim = 0;
+                    while ((delim = tree.find_first_of("(,", cursor)) != tree.npos) {
+                        auto first = tree.find_first_not_of(" \t\r\n", delim + 1);
+                        if (first == tree.npos) break;
+                        auto last = tree.find_first_of("(),: \t\r\n", first);
+                        if (last == tree.npos) break;
+                        mapped.append(tree, cursor, first - cursor);
+                        const auto key = tree.substr(first, last - first);
+                        const auto match = translate.find(key);
+                        mapped += match == translate.end() ? key : match->second;
+                        cursor = last;
+                    }
+                    tree = mapped + tree.substr(cursor);
+                }
+                tree += ";";
             }
         };
 
@@ -175,7 +172,7 @@ void Alignment::readAlignment() {
                     matrix = true;
                     break;
                 } else {
-                    log << "Warning! Command  ignored: " << buf << std::endl;
+                    log << "Warning: ignored NEXUS command " << buf << std::endl;
                 }
             }
             if (!matrix) {
@@ -195,7 +192,7 @@ void Alignment::readAlignment() {
                 if (buf[pos] == ';') {
                     break;
                 }
-                if (pos == '\n') {
+                if (pos == (int64_t) buf.size()) {
                     if (interleave) {
                         seqi = 0;
                     }
@@ -204,10 +201,10 @@ void Alignment::readAlignment() {
                 int64_t init = pos;
                 if (buf[pos] == '\'' || buf[pos] == '"') {
                     pos++;
-                    while (buf[pos] != buf[init] || pos == (int64_t) buf.size()) { pos++; }
+                    while (pos < (int64_t) buf.size() && buf[pos] != buf[init]) { pos++; }
                     init++;
                 } else {
-                    while (!isspace(buf[pos]) || pos == (int64_t) buf.size()) { pos++; }
+                    while (pos < (int64_t) buf.size() && !isspace(buf[pos])) { pos++; }
                 }
                 if (pos == (int64_t) buf.size()) {
                     throw std::invalid_argument("Wrong sequence name format: " + buf);
@@ -216,7 +213,7 @@ void Alignment::readAlignment() {
                     names.emplace_back(buf, init, pos - init);
                 }
                 pos++;
-                if (seqi <= (int64_t) seqs.size()) {
+                if (seqi == (int64_t) seqs.size()) {
                     seqs.emplace_back();
                     if (nchar > 0) {
                         seqs.back().reserve(nchar);
@@ -241,10 +238,10 @@ void Alignment::readAlignment() {
         };
 
         bool characters = false;
-        bool trees = options.inFileName.empty();
+        bool trees = options.intreeFile.empty() || options.intreeFile[0] != '*';
         do {
             /* loop blocks lines */
-            if (buf[0] == 'b' || buf[0] == 'B') {
+            if (lower(buf).find("begin") == buf.find_first_not_of(" \t") && buf.find_first_not_of(" \t") != buf.npos) {
                 std::for_each(buf.begin(), buf.end(), [](char &c) { c = std::tolower(c); });
                 if (!characters && (buf.find("characters") != buf.npos || buf.find("data") != buf.npos)) {
                     characters = true;
@@ -471,7 +468,7 @@ void Alignment::readAlignment() {
         if (options.diskComputing) { disk->release(seqs[i], disk_tmp, true); }
     }
     if (findDot) {
-        log << "Warning! Found \".\" character(s). These are treated as gaps" << std::endl;
+        log << "Warning: periods in sequences are treated as gaps" << std::endl;
     }
 
     if (fp.fail() && !fp.eof()) {

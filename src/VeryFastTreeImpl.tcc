@@ -1,6 +1,8 @@
 
 #include "VeyFastTreeImpl.h"
 #include <sstream>
+#include <cerrno>
+#include <cstring>
 #include "NeighbourJoining.h"
 #include "GammaTree.h"
 #include "Utils.h"
@@ -15,7 +17,7 @@ AbsFastTreeImpl()::VeyFastTreeImpl(Options &options, std::istream &input, std::o
         progressReport(options.showProgress, options.verbose, options.relativeProgress) {
     if (!options.matrixPrefix.empty()) {
         if (!options.useMatrix) {
-            throw std::invalid_argument("Cannot use both -matrix and -nomatrix arguments!");
+            throw std::invalid_argument("Cannot use both -matrix and -nomatrix arguments.");
         }
         distanceMatrix.readDistanceMatrix(options, log);
         distanceMatrix.setupDistanceMatrix(options, log);
@@ -30,7 +32,7 @@ AbsFastTreeImpl()::VeyFastTreeImpl(Options &options, std::istream &input, std::o
     } else {
         fpConstraints.open(options.constraintsFile);
         if (fpConstraints.fail()) {
-            throw std::invalid_argument("Cannot read " + options.constraintsFile);
+            throw std::invalid_argument("Cannot open " + options.constraintsFile + ": " + std::strerror(errno));
         }
     }
 
@@ -39,7 +41,7 @@ AbsFastTreeImpl()::VeyFastTreeImpl(Options &options, std::istream &input, std::o
     } else {
         fpInTree.open(options.intreeFile);
         if (fpInTree.fail()) {
-            throw std::invalid_argument("Cannot read " + options.intreeFile);
+            throw std::invalid_argument("Cannot open " + options.intreeFile + ": " + std::strerror(errno));
         }
     }
 }
@@ -87,7 +89,7 @@ AbsFastTreeImpl(void)::run() {
                 Alignment constraints(constraintOptions, fpConstraints, log);
                 constraints.readAlignment();
                 if (constraints.seqs.size() < 4) {
-                    log << "Warning: constraints file with less than 4 sequences ignored:" << std::endl;
+                    log << "Warning: constraints file with fewer than 4 sequences ignored" << std::endl;
                     log << strformat("alignment #%" PRId64 " in ", iAln + 1) << options.constraintsFile << std::endl;
                 } else {
                     unConstraints = constraints.nPos;
@@ -123,13 +125,18 @@ AbsFastTreeImpl(void)::run() {
                                  aln.names.back().c_str(), unique.uniqueSeq.back().c_str()) << std::endl;
             }
             aln.clearAlignmentSeqs(); /*no longer needed*/
-            if (fpInTree || !aln.tree.empty()) {
-                if (fpInTree && options.intree1) {
+            if (!options.intreeFile.empty()) {
+                const bool embedded = options.intreeFile[0] == '*';
+                if (embedded && aln.tree.empty()) {
+                    throw std::invalid_argument("No matching NEXUS tree for -intree " + options.intreeFile);
+                }
+                if (!embedded && options.intree1) {
                     fpInTree.clear();
                     fpInTree.seekg(0, std::ios::beg);
                 }
                 std::stringstream ss(aln.tree);
-                nj.readTree(unique, hashnames, fpInTree ? (std::istream &) fpInTree : (std::istream &) ss);
+                nj.readTree(unique, hashnames, embedded ? static_cast<std::istream &>(ss)
+                                                       : static_cast<std::istream &>(fpInTree));
                 if (options.verbose > 2) {
                     log << "Read tree from " << options.intreeFile << std::endl;
                 }
@@ -151,7 +158,7 @@ AbsFastTreeImpl(void)::run() {
                                 (int64_t) (0.5 + 2.0 * std::log(unSeq) / std::log(2));
             const bool gammaSearch = (MLnniToDo > 0 || options.MLlen) && nj.useGammaSearch();
             if (options.verbose > 0) {
-                if (!fpInTree) {
+                if (options.intreeFile.empty()) {
                     log << strformat("Initial topology in %.2f seconds", progressReport.clockDiff()) << std::endl;
                 }
                 if (options.spr > 0 || nniToDo > 0 || MLnniToDo > 0) {
@@ -238,22 +245,22 @@ AbsFastTreeImpl(void)::run() {
 
                 if (warn) {
                     log << std::endl;
-                    log << "WARNING! This alignment consists of closely-related and very-long sequences." << std::endl;
+                    log << "Warning: This alignment consists of closely related and very long sequences." << std::endl;
                 }
                 if (warn_len) {
-                    log << "This version of superFastTree may not report reasonable branch lengths!" << std::endl;
+                    log << "This version of superFastTree may not report reasonable branch lengths." << std::endl;
                     if (options.doublePrecision) {
                         log << "Consider changing MLMinBranchLengthTolerance." << std::endl;
                     } else {
-                        log << "Consider use superFastTree with -double-precision." << std::endl;
+                        log << "Consider running superFastTree with -double-precision." << std::endl;
                     }
                     log << "For more information, visit" << std::endl;
                     log << "http://www.microbesonline.org/fasttree/#BranchLen" << std::endl;
 
                 }
                 if (warn) {
-                    log << "WARNING! superFastTree (or other standard maximum-likelihood tools)" << std::endl;
-                    log << "may not be appropriate for aligments of very closely-related sequences" << std::endl;
+                    log << "Warning: superFastTree (or other standard maximum-likelihood tools)" << std::endl;
+                    log << "may not be appropriate for alignments of very closely-related sequences" << std::endl;
                     log << "like this one, as superFastTree does not account for recombination or gene conversion"
                         << std::endl << std::endl;
 
@@ -513,7 +520,7 @@ AbsFastTreeImpl(void)::alnToConstraints(std::vector<std::string> &uniqConstraint
                 disk->load(uniqConstraints[iSeqUnique], disk_tmp[0]);
                 disk->load(constraintSeq, disk_tmp[1]);
             }
-            /* Already set a constraint for this group of sequences!
+            /* Already set a constraint for this group of sequences.
             Warn that we are ignoring this one unless the constraints match */
             if (uniqConstraints[iSeqUnique] != constraintSeq) {
                 log << strformat("Warning: ignoring constraints for %s:", name.c_str()) << std::endl;
