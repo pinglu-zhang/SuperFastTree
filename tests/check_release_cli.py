@@ -1,4 +1,5 @@
-"""Check NEXUS selection, -intree validation and output handling on a release build."""
+# SPDX-License-Identifier: GPL-3.0-only
+"""Check the SuperFastTree CLI, NEXUS selection, starting trees and output handling."""
 
 import subprocess
 import sys
@@ -8,6 +9,14 @@ from pathlib import Path
 
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)
+    for flag in ("--help", "--version"):
+        info = subprocess.run([binary, flag], check=True, capture_output=True, text=True, timeout=10)
+        assert not info.stderr and "SuperFastTree 1.0.0" in info.stdout, info
+        if flag == "--help":
+            assert "superfasttree -nt" in info.stdout and "--version" in info.stdout, info
+        else:
+            assert len(info.stdout.splitlines()) == 1 and "based on VeryFastTree 4.0.5" in info.stdout, info
+
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
 
@@ -28,6 +37,8 @@ def main():
             proc = subprocess.run([binary, "-threads", "1", *args, fa], cwd=root,
                                   capture_output=True, text=True, timeout=60)
             assert (proc.returncode == 0 if valid else proc.returncode > 0), proc
+            if not valid:
+                assert proc.stderr.startswith("superfasttree: error:"), proc
             return proc.stderr
 
         for flag in ("-close", "-refresh"):
@@ -41,7 +52,7 @@ def main():
         for flag in ("-logdist", "-exactml", "-mlexact"):
             err = check_options("-nt", "-close", "0.7", "-refresh", "0.8",
                                 "-mlacc", "3", flag, valid=True)
-            assert flag in err and "deprecated" in err, err
+            assert "superfasttree: warning:" in err and flag in err and "deprecated" in err, err
 
         matrix = "".join(f"{key} {value}\n" for key, value in data.items())
         nex.write_text("#NEXUS\nBegin Data;\nDimensions ntax=4 nchar=12;\nFormat datatype=dna;\nMatrix\n"

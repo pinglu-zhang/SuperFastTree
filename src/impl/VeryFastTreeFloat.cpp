@@ -1,5 +1,5 @@
 #include "../Utils.h"
 #include "../operations/BasicOperations.h"
-#include "../VeyFastTreeImpl.h"
+#include "../VeryFastTreeImpl.h"
 
-template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::BasicOperations>;
+template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::BasicOperations>;

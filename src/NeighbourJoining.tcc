@@ -616,7 +616,7 @@ AbsNeighbourJoining(void)::seqsToProfiles(std::vector<std::string> &seqs, std::v
         }
 
         if (codesString.find(static_cast<uint8_t>(i)) == std::string::npos) {
-            log << strformat("Ignored unknown character %c (seen %" PRId64 " times)", i, counts[i]) << std::endl;
+            log << strformat("superfasttree: warning: Ignored unknown character %c (seen %" PRId64 " times)", i, counts[i]) << std::endl;
         }
     }
 
@@ -625,10 +625,10 @@ AbsNeighbourJoining(void)::seqsToProfiles(std::vector<std::string> &seqs, std::v
                       + counts['a'] + counts['c'] + counts['g'] + counts['t'] + counts['u'] + counts['n'])
                      / (double) (totCount - counts['-'] - counts['.']);
     if (options.nCodes == 4 && fACGTUN < 0.9) {
-        log << strformat("Warning: %.1f%% nucleotide characters. Check whether -nt is appropriate.",
+        log << strformat("superfasttree: warning: %.1f%% nucleotide characters. Check whether -nt is appropriate.",
                          100.0 * fACGTUN) << std::endl;
     } else if (options.nCodes == 20 && fACGTUN >= 0.9) {
-        log << strformat("Warning: %.1f%% nucleotide characters. Consider -nt for nucleotide alignments.",
+        log << strformat("superfasttree: warning: %.1f%% nucleotide characters. Consider -nt for nucleotide alignments.",
                          100.0 * fACGTUN) << std::endl;
     }
 
@@ -1740,11 +1740,8 @@ AbsNeighbourJoining(double)::pairLogLk(Profile &p1, Profile &p2, double length, 
             }
             numeric_t lkAB = operations.vector_multiply3_sum(expeigen, fA, fB, 20);
             if (!(lkAB > 0)) {
-                /* If this happens, it indicates a numerical problem that needs to be addressed elsewhere,
-                   so report all the details */
-                log << "# SuperFastTree::PairLogLk -- numerical problem" << std::endl;
-                log << "# This block is intended for loading into R" << std::endl;
-
+                // Keep the following diagnostic values readable as R assignments.
+                log << "# superfasttree: warning: PairLogLk expected a positive site likelihood." << std::endl;
                 log << strformat("lkAB = %.8g", lkAB) << std::endl;
                 log << strformat("Branch_length= %.8g\nalignment_position=%" PRId64 "\n"
                                  "nCodes=%d\nrate_category=%" PRId64 "\nrate=%.8g",
@@ -2900,7 +2897,7 @@ posteriorProfile(Profile &out, Profile &p1, Profile &p2, double len1, double len
                        fcode = 1/4 + w1*3/4 or w = (f-1/4)*4/3
                      */
                     out.weights[i] = (pcode - 0.25) * 4.0 / 3.0;
-                    /* This can be zero because of numerical problems, I think */
+                    /* Rounding can produce a weight near zero. */
                     if (out.weights[i] < 1e-6) {
                         if (options.verbose > 1) {
                             log << strformat(
@@ -3240,7 +3237,7 @@ AbsNeighbourJoining(void)::readTree(Uniquify &unique, HashTable &hashnames, std:
         if (parent[i] < 0) {
             throw std::invalid_argument(
                     strformat("Alignment sequence %" PRId64 " (unique %" PRId64 ") absent from input tree\n"
-                              "The starting tree (the argument to -intree) must include all sequences in the alignment.",
+                              "The starting tree must contain every alignment ID.",
                               unique.uniqueFirst[i], i));
         }
     }

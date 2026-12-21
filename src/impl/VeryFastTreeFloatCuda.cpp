@@ -1,8 +1,8 @@
 #if USE_CUDA
 #include "../Utils.h"
 #include "../operations/CudaOperations.h"
-#include "../VeyFastTreeImpl.h"
+#include "../VeryFastTreeImpl.h"
 
-template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::CudaOperations>;
+template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::CudaOperations>;
 
 #endif

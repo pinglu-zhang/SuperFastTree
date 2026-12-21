@@ -24,11 +24,12 @@ git clone https://github.com/pinglu-zhang/SuperFastTree.git
 cd SuperFastTree
 ```
 
-Always use an out-of-source build directory (`-B build`) to keep the repository clean.
+Use a separate build directory for each configuration. CTest is enabled by default.
+Add `-DBUILD_TESTING=OFF` at configure time to build `superfasttree` and its dependencies without test executables.
 
-### Option A: Native CPU Build (Fastest for Local Machine)
+### Option A: Native CPU build
 
-Auto-detects the current CPU (`-march=native` on Linux/macOS):
+The default build uses `-march=native` on Linux and macOS.
 
 ```bash
 cmake -B build-cpu
@@ -37,7 +38,8 @@ cmake --build build-cpu -j"$(nproc)"
 
 ### Option B: Portable CPU Build (HPC Clusters / Distribution)
 
-Use `-DPORTABLE=ON` whenever the binary will run across heterogeneous x86_64 Linux nodes. It disables `-march=native` and compiles with `-march=x86-64-v3` (universal AVX2+FMA, preventing AVX-512 `Illegal instruction` crashes):
+On Linux, `-DPORTABLE=ON` disables `-march=native` and selects `-march=x86-64-v3`.
+All target CPUs must support x86-64-v3.
 
 ```bash
 cmake -B build-portable -DPORTABLE=ON
@@ -72,7 +74,8 @@ cmake -B build-sse4 -DUSE_NATIVE=OFF -DUSE_SSE4=ON     # SSE4.1
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `PORTABLE` | `OFF` | Portable AVX2/FMA (`-march=x86-64-v3`) + multi-arch CUDA (`75;80;86;89;90` unless `CUDA_ARCH` is set); forces `USE_NATIVE=OFF` |
+| `BUILD_TESTING` | `ON` | Build test programs and register CTest tests |
+| `PORTABLE` | `OFF` | Linux x86-64-v3 (`-march=x86-64-v3`) + multi-arch CUDA (`75;80;86;89;90` unless `CUDA_ARCH` is set); forces `USE_NATIVE=OFF` |
 | `USE_NATIVE` | `ON` | Enable `-march=native` on Linux/macOS |
 | `USE_CUDA` | `OFF` | Compile NVIDIA CUDA GPU backend (`-ext CUDA` / `-ext AUTO`) |
 | `CUDA_ARCH` | `""` (`80` or multi-arch if `PORTABLE`) | Target CUDA compute capability or semicolon-separated list (e.g., `120` or `"80;89;90"`) |
@@ -119,7 +122,7 @@ docker run --rm --gpus all -v "$PWD:/data" superfasttree:cuda \
 
 ## 5. Verifying Your Build (CTest Suite)
 
-`SuperFastTree` ships with built-in unit, determinism, and CUDA bit-parity tests:
+For builds with testing enabled, run the checks below. See [validation](VALIDATION.md) for the fixtures and hardware requirements.
 
 ```bash
 # Check version and compiled backends
@@ -151,7 +154,7 @@ make -C SuperPhylo install PREFIX="$PREFIX"
 python3 -m venv "$PREFIX/share/superphylo/venv"
 "$PREFIX/share/superphylo/venv/bin/python" -m pip install ./SuperPhylo
 export PATH="$PREFIX/share/superphylo/venv/bin:$PREFIX/bin:$PATH"
-supermuscle -version
+supermuscle --version
 superfasttree --version
 supermre --version
 superphylo-diag --version

@@ -16,7 +16,7 @@ cmake -B build-cuda-portable -DPORTABLE=ON -DUSE_CUDA=ON -DCUDA_ARCH="75;80;86;8
 cmake --build build-cuda-portable -j"$(nproc)"
 ```
 
-> **Note**: CUDA builds compile with `--fmad=false -Xcompiler=-ffp-contract=off` to enforce IEEE-754 floating-point contraction consistency between CPU and GPU kernels.
+CUDA translation units use `--fmad=false -Xcompiler=-ffp-contract=off` to disable multiply-add contraction.
 
 ---
 
@@ -24,7 +24,7 @@ cmake --build build-cuda-portable -j"$(nproc)"
 
 | Flag | Behavior |
 | :--- | :--- |
-| `-ext AUTO` *(default)* | Selects **`CUDA`** automatically if compiled with `-DUSE_CUDA=ON` **and** a CUDA device is detected at runtime; otherwise selects the widest compiled CPU SIMD (`AVX512` → `AVX2` → `SSE3` → `NONE`). |
+| `-ext AUTO` *(default)* | Selects CUDA when the build and device support it. Otherwise selects a compiled CPU backend (`AVX512` → `AVX2` → `SSE3` → `NONE`). |
 | `-ext CUDA` | Explicitly requires CUDA; throws an error if no compatible GPU is available. |
 | `-ext AVX512` / `AVX2` / `SSE3` / `NONE` | Forces the specified CPU backend even on a GPU-equipped node. |
 
@@ -32,7 +32,7 @@ The log starts with `Command:`. Check the following version and backend line for
 
 ```text
 Command: superfasttree -ext CUDA -double-precision -threads 16 input.afa
-SuperFastTree Version 1.0.0 (based on VeryFastTree 4.0.5) (OpenMP, AVX2, CUDA) Double precision with CUDA using threads(16) level 4 deterministic
+SuperFastTree Version 1.0.0 (based on VeryFastTree 4.0.5 and FastTree-2) (OpenMP, AVX2, CUDA) Double precision with CUDA using threads(16) level 4 deterministic
 ```
 
 ---
@@ -64,23 +64,14 @@ wait
 
 ## 4. Memory & Thread Tuning on GPU
 
-- **Host threads**: Use `-threads 16` (or `8`–`32`) alongside `-ext CUDA` so CPU-side tree traversal, pattern compression, and memory staging stay saturated without over-subscribing host memory.
-- For large alignments, measure host and device memory on a representative input. `-disk-computing` can reduce host memory use.
+Host threads handle tree traversal, pattern compression and staging. Measure host and device memory on a representative input before increasing concurrency. `-disk-computing` can move profile storage to disk.
 
----
+## 5. CUDA tests
 
-## 5. Running the Built-In CUDA Verification Suite
-
-Every `-DUSE_CUDA=ON` build compiles 6 dedicated CUDA unit and CPU/GPU bit-parity test targets (`tests/cuda_*.cu` / `.cpp`):
+With `-DUSE_CUDA=ON` and `BUILD_TESTING=ON`, CTest includes six CUDA tests and `gamma_tree`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 ctest --test-dir build-cuda --output-on-failure
 ```
 
-This verifies:
-- `cuda_parity` — bit-exact arithmetic parity against host SIMD
-- `cuda_joining` — neighbor-joining operations on GPU
-- `cuda_minimum` — minimum-evolution reductions on GPU
-- `cuda_likelihood` — ML site likelihood & derivative kernels
-- `cuda_quartets` — ordered quartet distance & SH-like support kernels
-- `cuda_gamma` & `gamma_tree` — discrete Gamma4 topology & branch-length search kernels
+See [validation](VALIDATION.md) for the operations covered, hardware requirements and skip status.

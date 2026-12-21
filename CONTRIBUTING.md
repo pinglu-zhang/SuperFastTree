@@ -1,7 +1,5 @@
 # Contributing to SuperFastTree
 
-Thank you for your interest in contributing to **SuperFastTree**!
-
 ## Reporting Issues
 
 Please open an issue at <https://github.com/pinglu-zhang/SuperFastTree/issues> and include:
@@ -11,13 +9,9 @@ Please open an issue at <https://github.com/pinglu-zhang/SuperFastTree/issues> a
 3. OS, CPU model, compiler (`g++ --version`), CMake configuration flags, and GPU/CUDA version (`nvidia-smi`, `nvcc --version`) if using CUDA
 4. Minimal reproducible alignment (if possible)
 
-## Development & Verification Guidelines
+## Development and tests
 
-- **Determinism & Parity**: Changes to search, likelihood, or vector/CUDA kernels must preserve deterministic results across thread counts and bit-exact CPU/CUDA parity.
-- **Before Opening a Pull Request**:
-  1. Configure and build cleanly with CMake (`cmake -B build -DPORTABLE=ON && cmake --build build -j"$(nproc)"`).
-  2. Run the full CTest suite (`ctest --test-dir build --output-on-failure`).
-  3. On CUDA machines, also verify `-DUSE_CUDA=ON` with all CUDA unit & parity tests (`cuda_gamma`, `cuda_likelihood`, `cuda_minimum`, `cuda_joining`, `cuda_quartets`, `cuda_parity`).
+Configure with `BUILD_TESTING=ON` (the default). Run CTest and the release CLI checks described in [validation](docs/VALIDATION.md). For search or numerical changes, compare Newick output and likelihood summaries with the same input, build options, seed and backend. Include the CUDA tests for GPU changes and identify any tests skipped by the host.
 
 ## License
 

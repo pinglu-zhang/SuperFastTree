@@ -1,9 +1,9 @@
 #ifdef __AVX__
 #include "../Utils.h"
 #include "../operations/AVX256Operations.h"
-#include "../VeyFastTreeImpl.h"
+#include "../VeryFastTreeImpl.h"
 
-template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::AVX256Operations>;
+template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::AVX256Operations>;
 
 #endif
 

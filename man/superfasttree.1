@@ -1,6 +1,6 @@
 .TH "superfasttree" "1" "December 2026" "SuperFastTree 1.0.0" "User Commands"
 .SH NAME
-superfasttree \- Deterministic, GPU- and SIMD-accelerated maximum-likelihood phylogenetic tree inference for ultra-large alignments
+superfasttree \- infer a phylogenetic tree from a multiple sequence alignment
 .SH SYNOPSIS
 .B superfasttree
 [\fIoptions\fR] \fIprotein_alignment\fR > \fItree.nwk\fR
@@ -12,8 +12,11 @@ superfasttree \- Deterministic, GPU- and SIMD-accelerated maximum-likelihood phy
 \fB\-nt\fR \fB\-gtr\fR \fB\-gamma\fR \fB\-threads\fR \fIN\fR \fB\-out\fR \fItree.nwk\fR \fInucleotide_alignment\fR
 .SH DESCRIPTION
 .B SuperFastTree
-is a high-performance phylogenetic tree inference engine tailored for alignments ranging from dozens to 500,000+ sequences, derived from VeryFastTree 4.0.5 and FastTree-2 under GNU GPL v3.0.
-It preserves full command-line compatibility with FastTree-2 and VeryFastTree while adding deterministic multi-core parallelism, discrete Gamma4 topology and branch-length refinement (\fB\-gamma\fR), and bit-exact NVIDIA CUDA GPU acceleration (\fB\-ext CUDA\fR).
+estimates approximately maximum-likelihood trees from aligned protein or nucleotide sequences.
+It is based on VeryFastTree 4.0.5 and FastTree-2 under GNU GPL v3.0.
+The program supports common FastTree options, OpenMP, discrete Gamma4 refinement
+(\fB\-gamma\fR) and optional CUDA execution (\fB\-ext CUDA\fR).
+By default it writes Newick to standard output and diagnostics to standard error.
 .PP
 Supported input formats include FASTA, FASTQ, NEXUS, and interleaved PHYLIP, optionally compressed with gzip (zlib) or bzip2 (libbz2). If no input file is supplied, alignments are read from standard input.
 .SH COMMON OPTIONS
@@ -37,7 +40,7 @@ Enable discrete Gamma4 topology and branch-length search for unconstrained ML tr
 Use double-precision floating-point arithmetic (recommended for large alignments and branch-length refitting).
 .TP
 \fB\-threads\fR \fIN\fR
-Number of OpenMP worker threads (falls back to \fBOMP_NUM_THREADS\fR, then 1). Search order is deterministic across thread counts.
+Number of OpenMP worker threads (falls back to \fBOMP_NUM_THREADS\fR, then 1). For thread-count comparisons, keep the build, backend, seed and search settings fixed.
 .TP
 \fB\-threads-level\fR \fI0..4\fR
 Cumulative parallelization scope: 0=NJ, 1=+profiles/splits, 2=+NNI, 3=+ML lengths/LogLk, 4=+SPR quartets (default: 4).
@@ -46,10 +49,10 @@ Cumulative parallelization scope: 0=NJ, 1=+profiles/splits, 2=+NNI, 3=+ML length
 Select compute backend: \fBAUTO\fR (default: CUDA when compiled with CUDA and a GPU is available, else widest compiled CPU SIMD), \fBNONE\fR, \fBSSE\fR, \fBSSE3\fR, \fBAVX\fR, \fBAVX2\fR, \fBAVX512\fR, or \fBCUDA\fR.
 .TP
 \fB\-intree\fR \fIfile\fR, \fB\-nome\fR, \fB\-mllen\fR
-Start from a given topology; combine \fB\-intree\fR \fB\-nome\fR \fB\-mllen\fR to optimize ML branch lengths on a fixed topology.
+Start from a given topology. Combine \fB\-intree\fR \fB\-nome\fR \fB\-mllen\fR to optimize ML branch lengths on a fixed topology.
 .TP
 \fB\-fastest\fR
-Use fastest neighbor-joining heuristics with reduced memory (recommended for >50,000 sequences when speed is critical).
+Use visible-set neighbor-joining heuristics to reduce memory use.
 .TP
 \fB\-disk-computing\fR, \fB\-disk-computing-path\fR \fIdir\fR
 Spill static/dynamic profile structures to disk when RAM is constrained.
@@ -63,7 +66,7 @@ Save settings, intermediate trees, per-site rates, and model details to \fIfile\
 \fB\-version\fR, \fB\-\-version\fR
 Print version and compiled backend flags and exit.
 .TP
-\fB\-h\fR, \fB\-expert\fR
+\fB\-h\fR, \fB\-\-help\fR, \fB\-expert\fR
 Show standard or full expert command-line help.
 .SH SEE ALSO
 Project documentation: https://github.com/pinglu-zhang/SuperFastTree

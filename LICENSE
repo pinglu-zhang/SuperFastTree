@@ -1,5 +1,5 @@
 
-SuperFastTree -- high-performance phylogenetic tree inference for ultra-large alignments
+SuperFastTree -- maximum-likelihood phylogenetic tree inference
     (Modified version derived from VeryFastTree 4.0.5 and FastTree-2, 2026)
 
 Based on VeryFastTree:

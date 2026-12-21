@@ -1,26 +1,29 @@
 # Changelog
 
-All notable changes to **SuperFastTree** are documented in this file.
+SuperFastTree is based on [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/), distributed under GNU GPL v3.0.
 
-**SuperFastTree** is a derivative work continuing development of [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/), distributed under the GNU General Public License v3.0 (GPL-3.0).
+## Unreleased
+
+- Scoped compiler options to the program and its tests. `-DBUILD_TESTING=OFF` omits test programs and CTest registration.
+- Updated help, version information, error prefixes and warnings about input alphabets and short branches.
 
 ## [1.0.0] - 2026-12-19
 
-### Added & Improved
-- **Discrete Gamma4 Topology & Branch-Length Search (`-gamma`)**:
-  - Full unconstrained discrete Gamma4 NNI, rotating/complete SPR, five-branch split refinement, and perturbation search on both CPU (OpenMP/SIMD) and CUDA GPU backends (`src/GammaTree.cpp`, `src/operations/CudaGamma.cu`).
-- **Deterministic Multi-Core & CUDA GPU Acceleration**:
-  - `tests/determinism.py` compares Newick bytes and Gamma summaries across thread counts on AVX512 builds.
-  - CUDA operations for joining, likelihoods, quartets, local supports and Gamma refinement. See `tests/cuda_*` and the [CTest instructions](docs/GPU_GUIDE.md).
-  - On-demand derivatives and slab allocation for Gamma4.
-- **Release Polish, CLI & Packaging**:
-  - Added `-version` / `--version` option and updated version string to `1.0.0 (based on VeryFastTree 4.0.5)`.
-  - Fixed `-quiet` so normal runs emit zero bytes to `stderr` (while `-quiet -log <file>` writes exclusively to the log file).
-  - Added `-DPORTABLE=ON` CMake option (`-march=x86-64-v3` + multi-arch CUDA fatbin) and `USE_SSE2` / `USE_SSE4` aliases alongside legacy `USE_SEE2` / `USE_SEE4`.
-  - Added comprehensive `docs/` user documentation, updated manpage (`man/superfasttree.1`), `.gitignore`, `Dockerfile`, `CONTRIBUTING.md`, and GitHub Actions CI.
-  - Removed internal development scratch logs from `benchmarks/`.
+### Added
 
----
+- Discrete Gamma4 NNI, SPR, five-branch refinement and perturbation search for eligible ML runs.
+- CUDA operations for joining, likelihoods, quartets, local support and Gamma refinement. Gamma4 uses slab allocation and computes derivatives on demand.
+- Thread-count comparisons and CUDA tests. See [validation](docs/VALIDATION.md).
+- `--version`, `-DPORTABLE=ON`, `USE_SSE2` and `USE_SSE4`. The older `USE_SEE2` and `USE_SEE4` names remain available.
+- Installation, usage, GPU and troubleshooting guides, a manual page, container build files and CI checks.
+
+### Fixed
+
+- `-quiet` suppresses routine stderr output. With `-log`, enabled log messages go to the file.
+
+### Compatibility and limitations
+
+The portable Linux build requires x86-64-v3. See [model settings](docs/GAMMA_AND_MODELS.md) for Gamma4 eligibility and [installation](docs/INSTALLATION.md) for compiler requirements.
 
 ## Upstream History (VeryFastTree)
 
