@@ -1,8 +1,8 @@
 #if (defined __SSE2__) || (defined __AVX__)
 #include "../Utils.h"
 #include "../operations/SSE128Operations.h"
-#include "../VeyFastTreeImpl.h"
+#include "../VeryFastTreeImpl.h"
 
-template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::SSE128Operations>;
+template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::SSE128Operations>;
 
 #endif

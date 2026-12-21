@@ -2,7 +2,7 @@
 #ifndef VERYFASTTREE_VERYFASTTREE_H
 #define VERYFASTTREE_VERYFASTTREE_H
 
-#include "VeyFastTreeImpl.h"
+#include "VeryFastTreeImpl.h"
 #include "tsl/robin_map.h"
 
 namespace veryfasttree {

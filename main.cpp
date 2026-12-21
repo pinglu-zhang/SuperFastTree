@@ -39,7 +39,7 @@ struct Min : CLI::Validator {
 
 void setDeprecated(CLI::Option *op) {
     op->check([op](const std::string &in) {
-        std::cerr << "Warning: " << op->get_name() << " is deprecated and has no effect" << std::endl;
+        std::cerr << "superfasttree: warning: " << op->get_name() << " is deprecated and has no effect" << std::endl;
         return "";
     });
 }
@@ -47,9 +47,9 @@ void setDeprecated(CLI::Option *op) {
 void cli(CLI::App &app, std::string &name, std::string &version, std::string &flags, veryfasttree::Options &options,
          std::vector<std::string> &args) {
     std::stringstream description;
-    std::string padd = std::string(name.size() + 1, ' ');
+    const std::string padd(name.size() + 1, ' ');
     description << name << " " << version << " " << flags << std::endl;
-    description << name << " [-nt] [-n 100] [-quote] [-pseudo | -pseudo 1.0]" << std::endl;
+    description << "superfasttree [-nt] [-n 100] [-quote] [-pseudo | -pseudo 1.0]" << std::endl;
     description << padd << "[-boot 1000 | -nosupport]" << std::endl;
     description << padd << "[-intree starting_trees_file | -intree1 starting_tree_file]" << std::endl;
     description << padd << "[-quiet | -nopr]" << std::endl;
@@ -63,22 +63,25 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << padd << "[ -constraints constraintAlignment [ -constraintWeight 100.0 ] ]" << std::endl;
     description << padd << "[-log logfile]" << std::endl;
     description << padd << "[ alignment_file ]" << std::endl;
-    description << padd << "[ -threads 1 ] [ -threads-level 4 [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
+    description << padd << "[ -threads 1 ] [ -threads-level 4 ] [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
     description << padd << "[ -double-precision ] [ -ext AUTO ] [ -fastexp 0 ]" << std::endl;
     description << padd << "[ -disk-computing ] [ -disk-computing-path ./ ] [ -disk-dynamic-limit inf ]" << std::endl;
     description << padd << "[ -relative-progress ]" << std::endl;
     description << padd << "[ -out output_newick_file | > newick_tree]" << std::endl;
     description << std::endl;
-    description << name << " [-nt] [-matrix Matrix | -nomatrix] [-rawdist] -makematrix [alignment]" << std::endl;
+    description << "superfasttree [-nt] [-matrix Matrix | -nomatrix] [-rawdist] -makematrix [alignment]" << std::endl;
     description << padd << "[-n 100] > phylip_distance_matrix" << std::endl;
     description << std::endl;
-    description << "  SuperFastTree supports NEXUS, Fasta, Fastq or Phylip interleaved formats" << std::endl;
+    description << "  SuperFastTree supports NEXUS, FASTA, FASTQ or interleaved PHYLIP formats" << std::endl;
     description << "  SuperFastTree supports files compressed with ZLib and libBZ2" << std::endl;
-    description << "  By default SuperFastTree expects protein alignments,  use -nt for nucleotides" << std::endl;
+    description << "  Protein is the default. Use -nt for nucleotide alignments." << std::endl;
     description << "  SuperFastTree reads standard input if no alignment file is given" << std::endl;
 
-    app.name(name);
+    app.name("superfasttree");
     app.description(description.str());
+    app.failure_message([](const CLI::App *, const CLI::Error &error) {
+        return std::string("superfasttree: error: ") + error.what() + "\n";
+    });
     app.set_help_flag("-h,-help,--help")->group("");
     app.add_flag_function("-version,--version", [name, version, flags](size_t) {
         std::cout << name << " " << version << " " << flags << std::endl;
@@ -533,25 +536,23 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
     for (auto *op: app.get_options()) {
         ((CLI::Option *) op)->group("");
     }
-    app.name(name);
+    app.name("superfasttree");
     std::stringstream description;
     description << name << " " << version << " " << flags << std::endl;
-    description << "  " << name << " protein_alignment > tree" << std::endl;
-    description << "  " << name << " < protein_alignment > tree" << std::endl;
-    description << "  " << name << " -out tree protein_alignment" << std::endl;
-    description << "  " << name << " -nt nucleotide_alignment > tree" << std::endl;
-    description << "  " << name << " -nt -gtr < nucleotide_alignment > tree" << std::endl;
-    description << "  " << name << " -nt < nucleotide_alignment > tree" << std::endl;
-    description << "  " << name << " accepts alignments in NEXUS, Fasta, Fastq or Phylip interleaved formats"
-                                   " compressed with ZLib and libBZ2." << std::endl;
+    description << "  superfasttree protein_alignment > tree.nwk\n"
+                   "  superfasttree -nt -gtr nucleotide_alignment > tree.nwk\n"
+                   "  superfasttree -out tree.nwk < protein_alignment\n"
+                   "  superfasttree --help\n"
+                   "  superfasttree --version\n\n"
+                   "Read FASTA, FASTQ, interleaved PHYLIP or NEXUS alignments from a file or stdin.\n"
+                   "Use -nt for nucleotide data. The default output is a Newick tree." << std::endl;
     app.description(description.str());
 
     auto common = "Common options";
     app.get_option("-n")->description("to analyze multiple alignments (phylip format only) (use for global"
                                       " bootstrap, with seqboot and CompareToBootstrap.pl)")->group(common);
     app.get_option("-intree")->description("to set the starting tree(s)")->group(common);
-    app.get_option("-intree1")->description("to use this starting tree for all the alignments "
-                                            "(for faster global bootstrap on huge alignments)")->group(common);
+    app.get_option("-intree1")->description("use one starting tree for every alignment")->group(common);
     app.get_option("-quiet")->description("to suppress reporting information")->group(common);
     app.get_option("-nopr")->description("to suppress progress indicator")->group(common);
     app.get_option("-log")->description("save intermediate trees, settings, and model details")->group(common);
@@ -588,7 +589,7 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
 
     app.get_option("-ext")->group(common);
 
-    app.get_option("-expert")->description("see more options")->group(common);
+    app.get_option("-expert")->description("show all options")->group(common);
 }
 
 
@@ -635,8 +636,8 @@ int main(int argc, char *argv[]) try {
     if (veryfasttree::isattyIn() && argc == 1) {
         std::cout << app.help() << std::endl;
         if (veryfasttree::isWindows()) {
-            std::cerr << "Windows users: Please remember to run this inside a command shell" << std::endl;
-            std::cerr << "Hit return to continue" << std::endl;
+            std::cerr << "Run superfasttree from a command shell." << std::endl;
+            std::cerr << "Press Enter to exit." << std::endl;
             std::cin.ignore(1);
         }
         return EXIT_SUCCESS;

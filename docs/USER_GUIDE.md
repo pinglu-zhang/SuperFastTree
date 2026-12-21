@@ -9,19 +9,19 @@ SuperFastTree accepts FastTree-style arguments for CPU and CUDA tree inference.
 - **Input alignments**: FASTA (`.fa`, `.afa`, `.fasta`), FASTQ (`.fq`), NEXUS (`.nex`), and interleaved PHYLIP (`.phy`).
 - **Transparent compression**: Plain text, gzip (`.gz` via zlib), and bzip2 (`.bz2` via libbz2) are automatically detected and decompressed on the fly.
 - **Standard I/O**: Reads from `stdin` if no alignment filename is given, and writes the Newick tree to `stdout` unless `-out <file>` is provided.
-- **Alphabet**: Defaults to **amino acid (protein)**. Always pass **`-nt`** for DNA/RNA alignments.
+- Protein is the default alphabet. Use `-nt` for DNA or RNA.
 
 ---
 
 ## 2. Everyday Recipes
 
-### High-Accuracy Protein Tree (Recommended Default for Viral/Protein Phylogenies)
+### Protein tree with LG and Gamma4
 
 ```bash
 superfasttree -lg -gamma -double-precision -threads 16 -out tree.nwk protein_aln.afa
 ```
 
-### High-Accuracy Nucleotide Tree (`GTR + Gamma4`)
+### Nucleotide tree (`GTR + Gamma4`)
 
 ```bash
 superfasttree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
@@ -50,12 +50,14 @@ superfasttree -nome -mllen -intree consensus.nwk \
   -out consensus_mllen.nwk trimmed_aln.afa
 ```
 
-> **Note**: When refitting a `SuperMRE` consensus tree, use `superphylo-diag transfer-support` (or `superphylo run --refit`) to copy exact `EBC` supports back onto `consensus_mllen.nwk`.
+For a binary SuperMRE tree, `superphylo-diag transfer-support` transfers EBC labels
+for matching splits. Check `matched_supports` against `internal_nodes`. The
+`superphylo run --refit` workflow also checks leaf sets and topology.
 
-### Ultra-Large Alignments (`100K–1M+` Sequences)
+### Memory options for large alignments
 
 ```bash
-# Speed up neighbor joining & cut peak memory for >50K taxa
+# Use the visible-set neighbor-joining heuristic
 superfasttree -lg -gamma -double-precision -fastest -threads 32 -out big_tree.nwk big_aln.afa
 
 # If host RAM is tight, spill static profile arrays to a fast scratch directory (NVMe/SSD)
@@ -67,10 +69,10 @@ superfasttree -lg -gamma -double-precision -threads 32 \
 ### Quiet Mode & Detailed Logging (`-quiet`, `-log`)
 
 ```bash
-# Completely silent stderr (0 bytes during normal execution)
+# Suppress routine stderr output
 superfasttree -lg -gamma -double-precision -threads 16 -quiet -out tree.nwk aln.afa
 
-# Silent stderr while saving full model details, intermediate trees & per-site rates to run.log
+# Send log messages to run.log
 superfasttree -lg -gamma -double-precision -threads 16 -quiet -log run.log -out tree.nwk aln.afa
 
 # Verbose per-stage timing breakdown (adds SFT timing lines)
@@ -87,9 +89,9 @@ superfasttree -lg -gamma -double-precision -threads 16 \
 
 ---
 
-## 3. Complete Common Option Reference
+## 3. Common options
 
-Run `superfasttree -h` for common options or `superfasttree -expert` for the full option list.
+Run `superfasttree --help` for common options or `superfasttree -expert` for the full option list.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
@@ -100,7 +102,7 @@ Run `superfasttree -h` for common options or `superfasttree -expert` for the ful
 | `-trans <file>` | Built-in | Custom tab-delimited amino acid transition matrix |
 | `-gamma` | Off | [Gamma4 conditions and final scaling](GAMMA_AND_MODELS.md) |
 | `-cat <n>` / `-nocat` | `20` | Number of CAT rate categories (`-nocat` = 1 constant rate) |
-| `-double-precision` | Off (`float`) | Use 64-bit double precision (strongly recommended for large alignments & `-gamma`) |
+| `-double-precision` | Off (`float`) | Use 64-bit double precision |
 | `-threads <n>` | `OMP_NUM_THREADS` or `1` | Parallel worker thread count. See the [thread comparison test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution). |
 | `-threads-level <0..4>` | `4` | Cumulative parallelization scope (`0`=NJ, `1`=+profiles/splits, `2`=+NNI, `3`=+ML lens/Lk, `4`=+SPR) |
 | `-ext <name>` | `AUTO` | Backend: `AUTO`, `NONE`, `SSE`, `SSE3`, `AVX`, `AVX2`, `AVX512`, `CUDA` |
@@ -111,7 +113,7 @@ Run `superfasttree -h` for common options or `superfasttree -expert` for the ful
 | `-spr` / `-mlacc` | 2 / 1 | ME SPR rounds and ML accuracy (1..3) |
 | `-close` / `-refresh` | Automatic / 0.8 | Each must be strictly between zero and one with top hits enabled |
 | `-sprlength <n>` | `10` (ME) / adaptive (G4) | Maximum SPR regraft radius |
-| `-fastest` | Off | Fast visible-set neighbor joining + `-2nd` heuristic (lower RAM for >50K taxa) |
+| `-fastest` | Off | Fast visible-set neighbor joining + `-2nd` heuristic |
 | `-boot <n>` / `-nosupport` | `1000` | SH-like local support resamples (`-nosupport` disables support calculation) |
 | `-seed <n>` | `314159` | Deterministic random seed for bootstrap resampling |
 | `-pseudo [w]` | Off (`1.0` if set) | Pseudocounts for distances between poorly overlapping sequences |

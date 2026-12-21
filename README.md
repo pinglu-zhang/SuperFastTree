@@ -1,20 +1,21 @@
 # SuperFastTree
 
-SuperFastTree infers maximum-likelihood trees from aligned sequences. It derives from [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree) and [FastTree-2](http://www.microbesonline.org/fasttree/) under GNU GPL v3.0.
+SuperFastTree estimates approximately maximum-likelihood phylogenetic trees
+from protein and nucleotide alignments. It is based on [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree)
+and [FastTree-2](http://www.microbesonline.org/fasttree/).
 
-It supports discrete Gamma4 refinement, OpenMP and optional NVIDIA CUDA acceleration.
+`superfasttree` reads FASTA, FASTQ, NEXUS or interleaved PHYLIP from a file
+or standard input. By default it writes a Newick tree to stdout and diagnostics
+to stderr. Use `-nt` for nucleotides, `-threads` for CPU parallelism and
+`-gamma` for discrete Gamma4 refinement on eligible ML searches. CUDA is optional.
 
----
+```bash
+superfasttree -lg -gamma proteins.afa > proteins.nwk
+superfasttree -nt -gtr -threads 8 -out dna.nwk dna.afa
+```
 
-## Key Features
-
-- **Discrete Gamma4 Topology & Branch-Length Search (`-gamma`)**: Goes beyond CAT-only topology search with full Gamma4 NNI, adaptive SPR sweeps (complete and rotating cut-partition search), five-branch split refinement, perturbation escapes, and Gamma4 SH-like local supports on both CPU and CUDA.
-- Compare thread counts under fixed build and model settings with `tests/determinism.py`.
-- CUDA tests cover joining, likelihoods and Gamma refinement. See [GPU tests](docs/GPU_GUIDE.md).
-- **Ultra-Large-Scale Memory & Format Support**: Reads FASTA, FASTQ, NEXUS, and interleaved PHYLIP (plain, `.gz`, `.bz2`), with optional `-fastest` heuristics and `-disk-computing` profile spilling.
-- **Drop-In CLI Compatibility**: Same arguments as FastTree-2 / VeryFastTree (`-lg`, `-wag`, `-gtr`, `-gamma`, `-double-precision`, `-intree`, `-nome -mllen`, `-constraints`, `-quiet`, `-log`, plus `--version`).
-
----
+The program accepts common FastTree-2 and VeryFastTree options. See
+`superfasttree --help` for common options and `superfasttree -expert` for the full list.
 
 ## Quick Start
 
@@ -23,13 +24,13 @@ It supports discrete Gamma4 refinement, OpenMP and optional NVIDIA CUDA accelera
 Use a C++11 compiler with OpenMP and CMake. Dependencies are bundled in `libs/`.
 
 ```bash
-# Native CPU build (fastest for current machine)
+# Build for the local CPU
 cmake -B build-cpu && cmake --build build-cpu -j"$(nproc)"
 
-# Portable CPU build (HPC clusters / distribution: -march=x86-64-v3)
+# Build for systems supporting x86-64-v3
 cmake -B build-portable -DPORTABLE=ON && cmake --build build-portable -j"$(nproc)"
 
-# Unified CPU + CUDA GPU build (set CUDA_ARCH to your GPU SM, e.g. 80=A100, 89=L40S, 90=H100, 120=Blackwell)
+# CPU and CUDA build for compute capability 8.0
 cmake -B build-cuda -DUSE_CUDA=ON -DCUDA_ARCH=80 && cmake --build build-cuda -j"$(nproc)"
 
 cmake -B build-cuda-portable -DPORTABLE=ON -DUSE_CUDA=ON
@@ -51,48 +52,37 @@ ctest --test-dir build-cpu --output-on-failure
 ### 3. Run Tree Inference
 
 ```bash
-# High-accuracy protein tree (LG + Gamma4 + double precision)
+# Protein tree (LG + Gamma4 + double precision)
 ./build-cpu/superfasttree -lg -gamma -double-precision -threads 16 -out tree.nwk protein_aln.afa
 
-# High-accuracy nucleotide tree (GTR + Gamma4 + double precision)
+# Nucleotide tree (GTR + Gamma4 + double precision)
 ./build-cpu/superfasttree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
 
-# Explicit CUDA GPU execution (auto-selected by default when built with USE_CUDA=ON)
+# Request CUDA on visible device 0
 CUDA_VISIBLE_DEVICES=0 ./build-cuda/superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk protein_aln.afa
 
-# Optimize ML branch lengths on a fixed topology (e.g., SuperMRE consensus)
+# Refit branch lengths on a binary starting tree
 ./build-cpu/superfasttree -nome -mllen -intree consensus.nwk -lg -gamma -double-precision -threads 16 -out consensus_mllen.nwk protein_aln.afa
 ```
 
-Run `./build-cpu/superfasttree -h` for common options or `./build-cpu/superfasttree -expert` for the complete flag reference.
-
----
-
 ## Documentation
 
-Detailed guides are available in [`docs/`](docs/README.md):
+- [Installation](docs/INSTALLATION.md) covers CPU targets, CUDA architectures and CMake options.
+- [User guide](docs/USER_GUIDE.md) covers input formats, fixed-topology refitting, memory and logging.
+- [Models and Gamma4 search](docs/GAMMA_AND_MODELS.md) describes the conditions for refinement and local support.
+- [CUDA guide](docs/GPU_GUIDE.md) explains backend selection.
+- [Validation](docs/VALIDATION.md) describes the CLI, thread-count and CPU/CUDA comparisons.
+- [Troubleshooting](docs/TROUBLESHOOTING.md) and [helper tools](tools/README.md) cover warnings and run analysis.
 
-- [**Installation & Build Guide**](docs/INSTALLATION.md) — CMake options (`PORTABLE`, `USE_CUDA`, `CUDA_ARCH`, SIMD flags), installation, Docker, and CTest verification
-- [**User Guide**](docs/USER_GUIDE.md) — Protein/nucleotide workflows, fixed-topology branch-length refitting, ultra-large tree memory options, quiet/log control, and CLI option reference
-- [**Gamma4 Search, Models & Determinism**](docs/GAMMA_AND_MODELS.md) — Substitution models, discrete Gamma4 search, deterministic `-threads` / `-threads-level`, `-fastexp`, and SH-like support notes
-- [**CUDA GPU Guide**](docs/GPU_GUIDE.md) — `-ext AUTO` vs `-ext CUDA`, multi-arch builds, multi-GPU ensemble scheduling, and CUDA parity CTest suite
-- [**Troubleshooting & FAQ**](docs/TROUBLESHOOTING.md) — HPC portability, `vm.max_map_count`, quoted sequence names, and common warnings
-- [**Helper Tools**](tools/README.md) — Tree RF comparison (`treecmp.py`), memory/CPU profiler (`prof`), and log summarizers
-
----
-
-## Ecosystem
-
-- **[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE)**: Million-scale sparse-graph perturbation alignment engine (CPU and optional CUDA).
-- **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)**: End-to-end perturbation-ensemble phylogenetics (`SuperMUSCLE` + `SuperFastTree` + `SuperMRE` + depth-stratified `EBC` diagnostics & iTOL export).
-
----
+[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE) can generate replicate
+alignments. [SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo) can schedule inference
+for each replicate, build a consensus and report split frequencies.
 
 ## License & Citation
 
 `SuperFastTree` is distributed under the **GNU General Public License v3.0 (GPL-3.0)** (see [`LICENSE`](LICENSE) and [`CHANGELOG.md`](CHANGELOG.md)), derived from VeryFastTree 4.0.5 and FastTree-2.
 
-If you use **SuperFastTree**, please also cite the foundational works it builds upon:
+Please cite the upstream publications when using SuperFastTree.
 
 - **FastTree-2**: Morgan N. Price, Paramvir S. Dehal, and Adam P. Arkin. *FastTree 2 – Approximately Maximum-Likelihood Trees for Large Alignments*. PLoS ONE, **5**(3): e9490, 2010. https://doi.org/10.1371/journal.pone.0009490
 - **VeryFastTree 4.0**: César Piñeiro and Juan C. Pichel. *Efficient phylogenetic tree inference for massive taxonomic datasets: harnessing the power of a server to analyze 1 million taxa*. GigaScience, **13**, 1–12, 2024. https://doi.org/10.1093/gigascience/giae055

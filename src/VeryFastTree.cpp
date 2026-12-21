@@ -6,37 +6,37 @@
 #include <omp.h>
 #include "operations/BasicOperations.h"
 
-extern template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::BasicOperations>;
-extern template class veryfasttree::VeyFastTreeImpl<double, veryfasttree::BasicOperations>;
+extern template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::BasicOperations>;
+extern template class veryfasttree::VeryFastTreeImpl<double, veryfasttree::BasicOperations>;
 #if (defined __SSE2__) || (defined __AVX__)
 
 #include "operations/SSE128Operations.h"
-extern template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::SSE128Operations>;
-extern template class veryfasttree::VeyFastTreeImpl<double, veryfasttree::SSE128Operations>;
+extern template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::SSE128Operations>;
+extern template class veryfasttree::VeryFastTreeImpl<double, veryfasttree::SSE128Operations>;
 
 #endif
 
 #ifdef __AVX__
 
 #include "operations/AVX256Operations.h"
-extern template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::AVX256Operations>;
-extern template class veryfasttree::VeyFastTreeImpl<double, veryfasttree::AVX256Operations>;
+extern template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::AVX256Operations>;
+extern template class veryfasttree::VeryFastTreeImpl<double, veryfasttree::AVX256Operations>;
 
 #endif
 
 #ifdef __AVX512F__
 
 #include "operations/AVX512Operations.h"
-extern template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::AVX512Operations>;
-extern template class veryfasttree::VeyFastTreeImpl<double, veryfasttree::AVX512Operations>;
+extern template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::AVX512Operations>;
+extern template class veryfasttree::VeryFastTreeImpl<double, veryfasttree::AVX512Operations>;
 
 #endif
 
 #if USE_CUDA
 
 #include "operations/CudaOperations.h"
-extern template class veryfasttree::VeyFastTreeImpl<float, veryfasttree::CudaOperations>;
-extern template class veryfasttree::VeyFastTreeImpl<double, veryfasttree::CudaOperations>;
+extern template class veryfasttree::VeryFastTreeImpl<float, veryfasttree::CudaOperations>;
+extern template class veryfasttree::VeryFastTreeImpl<double, veryfasttree::CudaOperations>;
 
 #endif
 
@@ -86,12 +86,12 @@ void VeryFastTree::settings(std::ostream &log) {
     }
 
     if (!options.transitionFile.empty()) {
-        log << "Warning: custom matrices may create numerical problems for single-precision SuperFastTree.\n"
-               "You may want to use with -double-precision\n";
+        log << "superfasttree: warning: Custom matrices may be unstable in single precision. "
+               "Consider -double-precision.\n";
     }
 
     if (options.slow && options.fastest) {
-        throw std::invalid_argument("Cannot be both slow and fastest");
+        throw std::invalid_argument("Options -slow and -fastest are mutually exclusive.");
     }
 
     if (options.slow && options.tophitsMult > 0) {
@@ -251,35 +251,35 @@ void VeryFastTree::run(std::istream &in, std::ostream &out, std::ostream &log) {
 
     if (options.extension == "NONE") {
         if (options.doublePrecision) {
-            VeyFastTreeImpl<double, BasicOperations>(options, in, out, log).run();
+            VeryFastTreeImpl<double, BasicOperations>(options, in, out, log).run();
         } else {
-            VeyFastTreeImpl<float, BasicOperations>(options, in, out, log).run();
+            VeryFastTreeImpl<float, BasicOperations>(options, in, out, log).run();
         }
     }
             #if (defined __SSE2__) || (defined __AVX__)
     else if (options.extension == "SSE" || options.extension == "SSE3") {
         if (options.doublePrecision) {
-            VeyFastTreeImpl<double, SSE128Operations>(options, in, out, log).run();
+            VeryFastTreeImpl<double, SSE128Operations>(options, in, out, log).run();
         } else {
-            VeyFastTreeImpl<float, SSE128Operations>(options, in, out, log).run();
+            VeryFastTreeImpl<float, SSE128Operations>(options, in, out, log).run();
         }
     }
             #endif
             #ifdef __AVX__
     else if (options.extension == "AVX" || options.extension == "AVX2") {
         if (options.doublePrecision) {
-            VeyFastTreeImpl<double, AVX256Operations>(options, in, out, log).run();
+            VeryFastTreeImpl<double, AVX256Operations>(options, in, out, log).run();
         } else {
-            VeyFastTreeImpl<float, AVX256Operations>(options, in, out, log).run();
+            VeryFastTreeImpl<float, AVX256Operations>(options, in, out, log).run();
         }
     }
             #endif
             #ifdef __AVX512F__
     else if (options.extension == "AVX512") {
         if (options.doublePrecision) {
-            VeyFastTreeImpl<double, AVX512Operations>(options, in, out, log).run();
+            VeryFastTreeImpl<double, AVX512Operations>(options, in, out, log).run();
         } else {
-            VeyFastTreeImpl<float, AVX512Operations>(options, in, out, log).run();
+            VeryFastTreeImpl<float, AVX512Operations>(options, in, out, log).run();
         }
     }
             #endif
@@ -287,9 +287,9 @@ void VeryFastTree::run(std::istream &in, std::ostream &out, std::ostream &log) {
     else if (options.extension == "CUDA") {
         if (!cudaAvailable()) throw std::runtime_error("No CUDA compatible device found");
         if (options.doublePrecision) {
-            VeyFastTreeImpl<double, CudaOperations>(options, in, out, log).run();
+            VeryFastTreeImpl<double, CudaOperations>(options, in, out, log).run();
         } else {
-            VeyFastTreeImpl<float, CudaOperations>(options, in, out, log).run();
+            VeryFastTreeImpl<float, CudaOperations>(options, in, out, log).run();
         }
     }
             #endif

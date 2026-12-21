@@ -172,7 +172,7 @@ void Alignment::readAlignment() {
                     matrix = true;
                     break;
                 } else {
-                    log << "Warning: ignored NEXUS command " << buf << std::endl;
+                    log << "superfasttree: warning: Ignoring unsupported NEXUS command " << buf << std::endl;
                 }
             }
             if (!matrix) {
@@ -468,7 +468,7 @@ void Alignment::readAlignment() {
         if (options.diskComputing) { disk->release(seqs[i], disk_tmp, true); }
     }
     if (findDot) {
-        log << "Warning: periods in sequences are treated as gaps" << std::endl;
+        log << "superfasttree: warning: Periods in the alignment are interpreted as gaps." << std::endl;
     }
 
     if (fp.fail() && !fp.eof()) {

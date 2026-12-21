@@ -16,9 +16,9 @@
 
 namespace veryfasttree {
     template<typename Precision, template<class> class Operations>
-    class VeyFastTreeImpl {
+    class VeryFastTreeImpl {
     public:
-        VeyFastTreeImpl(Options &options, std::istream &input, std::ostream &output, std::ostream &log);
+        VeryFastTreeImpl(Options &options, std::istream &input, std::ostream &output, std::ostream &log);
 
         void run();
 

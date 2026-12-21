@@ -29,12 +29,16 @@
   - Sanitize IDs reversibly before alignment/tree inference (automated by `superphylo run --sanitize-ids auto`).
 
 ### 5. Nucleotide character warnings
-- **Cause**: Forgot `-nt` on a DNA/RNA alignment, or accidentally passed `-nt` on a protein alignment.
-- Check the input alphabet. Use `-nt` for DNA or RNA and omit it for protein.
 
-### 6. Very long, closely related sequences
-- Short branches can be difficult to resolve in single precision.
-- Inspect the alignment and compare a run with `-double-precision`.
+`Check whether -nt is appropriate.` and `Consider -nt for nucleotide alignments.`
+report the percentage of A, C, G, T, U and N characters. Check the input alphabet.
+Use `-nt` for DNA or RNA and omit it for proteins. Periods in the alignment are interpreted as gaps.
+
+### 6. Long, closely related sequences
+
+`Branch-length estimates may be unreliable for this input.` indicates that short
+branches may be difficult to resolve at the current precision. Inspect the alignment
+and compare a run with `-double-precision`. The model does not account for recombination or gene conversion.
 
 ---
 
@@ -44,12 +48,14 @@
 For a comparison, hold the build, CPU or CUDA backend, precision, `-seed` and `-threads-level` fixed. The [AVX512 test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution) compares Newick bytes and Gamma summaries over several thread counts.
 
 ### Does `-ext AUTO` use GPU automatically?
-Yes, **if** `SuperFastTree` was compiled with `-DUSE_CUDA=ON` and a CUDA device is available at runtime. If you want CPU execution on a GPU machine, pass `-ext AVX512` or `-ext AVX2`.
+A CUDA build checks for a device at runtime. Select an available CPU backend explicitly, for example `-ext AVX2`, to run on the CPU.
 
-### How do I suppress all stderr output in automated pipelines?
-Pass **`-quiet`**. Normal runs write **0 bytes** to `stderr` while still writing the tree to `-out` (or `stdout`). If you combine `-quiet -log run.log`, logs go exclusively to `run.log` without polluting `stderr`.
+### How can I suppress routine output?
 
-### How does `SuperFastTree` fit into the `SuperPhylo` ecosystem?
-- **[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE)** generates ultra-large stratified perturbation alignments (`10K–1M+` sequences).
-- **SuperFastTree** infers a tree for each alignment and can refit branch lengths with `-nome -mllen -intree`.
-- **[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo)** orchestrates the end-to-end pipeline, builds `SuperMRE` (`Proj20`) consensus trees, and runs depth-stratified `EBC` vs `SH` false-confidence diagnostics.
+Use `-quiet` to suppress routine stderr messages. Use `-quiet -log run.log` to save enabled messages. Errors still go to stderr.
+
+### How does SuperPhylo use SuperFastTree?
+
+[SuperMUSCLE](https://github.com/pinglu-zhang/SuperMUSCLE) generates replicate alignments.
+SuperFastTree infers one tree per alignment and can refit branch lengths on a fixed binary topology.
+[SuperPhylo](https://github.com/pinglu-zhang/SuperPhylo) builds a consensus and compares local support with split frequencies.

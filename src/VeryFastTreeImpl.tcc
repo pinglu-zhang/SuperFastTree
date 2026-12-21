@@ -1,5 +1,5 @@
 
-#include "VeyFastTreeImpl.h"
+#include "VeryFastTreeImpl.h"
 #include <sstream>
 #include <cerrno>
 #include <cstring>
@@ -9,15 +9,15 @@
 
 #define AbsFastTreeImpl(...) \
 template<typename Precision, template<class> class Operations> \
-__VA_ARGS__ veryfasttree::VeyFastTreeImpl<Precision, Operations>
+__VA_ARGS__ veryfasttree::VeryFastTreeImpl<Precision, Operations>
 
 
-AbsFastTreeImpl()::VeyFastTreeImpl(Options &options, std::istream &input, std::ostream &output, std::ostream &log) :
+AbsFastTreeImpl()::VeryFastTreeImpl(Options &options, std::istream &input, std::ostream &output, std::ostream &log) :
         options(options), input(input), output(output), log(log),
         progressReport(options.showProgress, options.verbose, options.relativeProgress) {
     if (!options.matrixPrefix.empty()) {
         if (!options.useMatrix) {
-            throw std::invalid_argument("Cannot use both -matrix and -nomatrix arguments.");
+            throw std::invalid_argument("Options -matrix and -nomatrix are mutually exclusive.");
         }
         distanceMatrix.readDistanceMatrix(options, log);
         distanceMatrix.setupDistanceMatrix(options, log);
@@ -89,7 +89,7 @@ AbsFastTreeImpl(void)::run() {
                 Alignment constraints(constraintOptions, fpConstraints, log);
                 constraints.readAlignment();
                 if (constraints.seqs.size() < 4) {
-                    log << "Warning: constraints file with fewer than 4 sequences ignored" << std::endl;
+                    log << "superfasttree: warning: Ignoring constraints with fewer than four sequences." << std::endl;
                     log << strformat("alignment #%" PRId64 " in ", iAln + 1) << options.constraintsFile << std::endl;
                 } else {
                     unConstraints = constraints.nPos;
@@ -244,26 +244,16 @@ AbsFastTreeImpl(void)::run() {
                 bool warn = warn_len || (total_len / nj.getMaxnode() < 0.001 && aln.nPos >= 10000);
 
                 if (warn) {
-                    log << std::endl;
-                    log << "Warning: This alignment consists of closely related and very long sequences." << std::endl;
+                    log << "superfasttree: warning: The alignment contains long, closely related sequences. "
+                           "The model does not account for recombination or gene conversion." << std::endl;
                 }
                 if (warn_len) {
-                    log << "This version of SuperFastTree may not report reasonable branch lengths." << std::endl;
+                    log << "superfasttree: warning: Branch-length estimates may be unreliable for this input. ";
                     if (options.doublePrecision) {
-                        log << "Consider changing MLMinBranchLengthTolerance." << std::endl;
+                        log << "Check MLMinBranchLengthTolerance." << std::endl;
                     } else {
-                        log << "Consider running SuperFastTree with -double-precision." << std::endl;
+                        log << "Compare results with -double-precision." << std::endl;
                     }
-                    log << "For more information, visit" << std::endl;
-                    log << "http://www.microbesonline.org/fasttree/#BranchLen" << std::endl;
-
-                }
-                if (warn) {
-                    log << "Warning: SuperFastTree (or other standard maximum-likelihood tools)" << std::endl;
-                    log << "may not be appropriate for alignments of very closely-related sequences" << std::endl;
-                    log << "like this one, as SuperFastTree does not account for recombination or gene conversion"
-                        << std::endl << std::endl;
-
                 }
 
                 /* Do maximum-likelihood computations */
@@ -520,12 +510,11 @@ AbsFastTreeImpl(void)::alnToConstraints(std::vector<std::string> &uniqConstraint
                 disk->load(uniqConstraints[iSeqUnique], disk_tmp[0]);
                 disk->load(constraintSeq, disk_tmp[1]);
             }
-            /* Already set a constraint for this group of sequences.
-            Warn that we are ignoring this one unless the constraints match */
+            // Keep the first constraint for a group of identical sequences.
             if (uniqConstraints[iSeqUnique] != constraintSeq) {
-                log << strformat("Warning: ignoring constraints for %s:", name.c_str()) << std::endl;
+                log << "superfasttree: warning: Ignoring a conflicting constraint for " << name
+                    << ". A constraint is already defined for this group." << std::endl;
                 log << constraintSeq << std::endl;
-                log << "Another sequence has the same sequence but different constraints" << std::endl;
             }
             if (options.diskComputing) {
                 disk->release(uniqConstraints[iSeqUnique], disk_tmp[0]);
