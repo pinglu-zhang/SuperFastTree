@@ -95,7 +95,7 @@ Run `superfasttree --help` for common options or `superfasttree -expert` for the
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `-out <file>` | `stdout` | Write output Newick tree to `<file>` |
+| `-out <file>` / `-o <file>` | `stdout` | Write output Newick tree to `<file>` |
 | `-nt` | Off (protein) | Nucleotide alignment mode |
 | `-lg` / `-wag` | JTT 1992 | Protein substitution model (LG 2008 or WAG 2001) |
 | `-gtr` | Jukes-Cantor | Nucleotide GTR model (optionally `-gtrrates` / `-gtrfreq`) |
@@ -103,9 +103,10 @@ Run `superfasttree --help` for common options or `superfasttree -expert` for the
 | `-gamma` | Off | [Gamma4 conditions and final scaling](GAMMA_AND_MODELS.md) |
 | `-cat <n>` / `-nocat` | `20` | Number of CAT rate categories (`-nocat` = 1 constant rate) |
 | `-double-precision` | Off (`float`) | Use 64-bit double precision |
-| `-threads <n>` | `OMP_NUM_THREADS` or `1` | Parallel worker thread count. See the [thread comparison test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution). |
+| `-threads <n>` / `-t <n>` | `OMP_NUM_THREADS` or `1` | Parallel worker thread count. See the [thread comparison test](GAMMA_AND_MODELS.md#3-deterministic-parallel-execution). |
 | `-threads-level <0..4>` | `4` | Cumulative parallelization scope (`0`=NJ, `1`=+profiles/splits, `2`=+NNI, `3`=+ML lens/Lk, `4`=+SPR) |
 | `-ext <name>` | `AUTO` | Backend: `AUTO`, `NONE`, `SSE`, `SSE3`, `AVX`, `AVX2`, `AVX512`, `CUDA` |
+| `-gpu-device <id>` | device `0` | Select a zero-based CUDA GPU device and require CUDA execution (alias `-gpu_device`) |
 | `-fastexp <0..3>` | `0` | Default uses deterministic exponentials on eligible paths. Modes 1–3 select alternative implementations |
 | `-intree <file>` / `-intree1 <file>` | None | Starting Newick topology (or `*` / `*name` from NEXUS tree block) |
 | `-nome` / `-noml` / `-mllen` | All off | Disable ME NNI/SPR, disable ML search, or optimize ML lengths without ML NNIs. For fixed topology use `-intree FILE -nome -mllen` |

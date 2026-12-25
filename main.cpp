@@ -4,6 +4,7 @@
 #include "src/VeryFastTree.h"
 #include "src/Utils.h"
 #include <cmath>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
@@ -64,7 +65,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << padd << "[-log logfile]" << std::endl;
     description << padd << "[ alignment_file ]" << std::endl;
     description << padd << "[ -threads 1 ] [ -threads-level 4 ] [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
-    description << padd << "[ -double-precision ] [ -ext AUTO ] [ -fastexp 0 ]" << std::endl;
+    description << padd << "[ -double-precision ] [ -ext AUTO ] [ -gpu-device N ] [ -fastexp 0 ]" << std::endl;
     description << padd << "[ -disk-computing ] [ -disk-computing-path ./ ] [ -disk-dynamic-limit inf ]" << std::endl;
     description << padd << "[ -relative-progress ]" << std::endl;
     description << padd << "[ -out output_newick_file | > newick_tree]" << std::endl;
@@ -94,7 +95,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     auto io = "Input/output options";
 
-    app.add_option("-out", options.outFileName,
+    app.add_option("-out,-o", options.outFileName,
                    "print tree in output file instead of stdout")->type_name("file")->
             check(isNotEmpty)->group(io);
 
@@ -441,7 +442,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
 
     auto optimizations = "Optimizations";
 
-    app.add_option("-threads", options.threads,
+    app.add_option("-threads,-t", options.threads,
                    "number of threads (n) used in the parallel execution. If this option is not set, the "
                    "corresponding value will be obtained from the environment variable OMP_NUM_THREADS. "
                    "The thread count does not change the tree search order.")->
@@ -477,6 +478,10 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
                             "a GPU is available, otherwise the widest compiled CPU SIMD (AVX512 > AVX2 > SSE3 > NONE). "
                             "Available: AUTO, NONE, SSE, SSE3, AVX, AVX2, AVX512, CUDA")->type_name("name")
             ->group(optimizations)->default_val("AUTO");
+
+    app.add_option("-gpu-device,-gpu_device", options.gpuDevice,
+                   "select a zero-based CUDA device index and require CUDA acceleration (CUDA builds only)")
+            ->type_name("id")->check(Min(0))->group(optimizations);
 
     app.add_option("-fastexp", options.fastexp,
                    "to select an alternative implementation for the exponential function exp(x), which has "
@@ -582,12 +587,16 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
             "to constrain the topology search constraintAlignment should have 1s or 0s to indicates splits")->
             type_name("constraintAlignment")->group(common);
 
+    app.get_option("-out")->group(common);
+
     app.get_option("-threads")->description("number of threads (n) used in the parallel execution.")->
             group(common);
 
     app.get_option("-double-precision")->group(common);
 
     app.get_option("-ext")->group(common);
+
+    app.get_option("-gpu-device")->group(common);
 
     app.get_option("-expert")->description("show all options")->group(common);
 }
@@ -660,6 +669,16 @@ int main(int argc, char *argv[]) try {
         throw std::invalid_argument("-gtr, -gtrrates and -gtrfreq require -nt");
     if (options.tophitsMult <= 0 && (app.count("-close") || app.count("-refresh")))
         throw std::invalid_argument("-close and -refresh require enabled top hits");
+    for (char &c : options.extension) c = char(std::toupper(static_cast<unsigned char>(c)));
+    if (options.gpuDevice >= 0) {
+        if (options.extension != "AUTO" && options.extension != "CUDA")
+            throw std::invalid_argument("-gpu-device cannot be used with CPU backend " + options.extension);
+#if !USE_CUDA
+        throw std::invalid_argument("-gpu-device requires a CUDA-enabled build");
+#else
+        options.extension = "CUDA";
+#endif
+    }
 
     checkPaths(options.outFileName, options.logFileName);
     for (const auto &input : {options.inFileName, options.constraintsFile, options.transitionFile,

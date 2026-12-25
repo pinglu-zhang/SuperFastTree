@@ -47,8 +47,13 @@ def main():
         for value in ("0", "4", "bad"):
             assert "-mlacc" in check_options("-mlacc", value)
         assert "-cat" in check_options("-cat", "abc")
-        for args in (("-nt", "-lg"), ("-nt", "-wag"), ("-lg", "-wag"), ("-gtr",)):
+        for args in (("-nt", "-lg"), ("-nt", "-wag"), ("-lg", "-wag"), ("-gtr",),
+                     ("-ext", "NONE", "-gpu-device", "0"), ("-gpu-device", "-1")):
             assert "superfasttree: error:" in check_options(*args)
+        short_out = root / "short.nwk"
+        proc = subprocess.run([binary, "-t", "1", "-nt", "-o", short_out, fa], cwd=root,
+                              capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and short_out.read_text().strip().endswith(";"), proc
         for flag in ("-logdist", "-exactml", "-mlexact"):
             err = check_options("-nt", "-close", "0.7", "-refresh", "0.8",
                                 "-mlacc", "3", flag, valid=True)

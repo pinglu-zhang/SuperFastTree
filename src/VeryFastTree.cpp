@@ -46,6 +46,11 @@ VeryFastTree::VeryFastTree(const Options &options) : options(options) {}
 
 void VeryFastTree::settings(std::ostream &log) {
     #if USE_CUDA
+    if (options.gpuDevice >= 0) {
+        std::string cudaErr;
+        if (!cudaSelectDevice(options.gpuDevice, cudaErr))
+            throw std::runtime_error(cudaErr);
+    }
     if (options.extension == "AUTO" && cudaAvailable()) options.extension = "CUDA";
     #endif
     if (options.extension == "AUTO") {
@@ -163,6 +168,9 @@ void VeryFastTree::settings(std::ostream &log) {
         }
         if (options.extension != "NONE") {
             log << " with " << options.extension;
+            if (options.extension == "CUDA" && options.gpuDevice >= 0) {
+                log << " (device " << options.gpuDevice << ")";
+            }
         }
         if (options.threads > 1) {
             log << " using " << "threads(" << options.threads << ") ";

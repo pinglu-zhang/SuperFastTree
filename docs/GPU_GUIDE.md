@@ -39,12 +39,12 @@ SuperFastTree Version 1.0.0 (based on VeryFastTree 4.0.5 and FastTree-2) (OpenMP
 
 ## 3. Selecting GPUs & Running Multi-GPU Ensembles
 
-Use `CUDA_VISIBLE_DEVICES` to bind each `superfasttree` process to a specific GPU.
+Use `-gpu-device <id>` (or `CUDA_VISIBLE_DEVICES`) to bind each `superfasttree` process to a specific GPU.
 
 ```bash
 # Run on GPU 1 with 16 host OpenMP threads
-CUDA_VISIBLE_DEVICES=1 ./build-cuda/superfasttree \
-  -lg -gamma -double-precision -threads 16 -ext CUDA \
+./build-cuda/superfasttree \
+  -lg -gamma -double-precision -threads 16 -gpu-device 1 \
   -out tree.nwk alignment.afa
 ```
 
