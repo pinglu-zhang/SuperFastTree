@@ -4,6 +4,7 @@ SuperFastTree is based on [VeryFastTree 4.0.5](https://github.com/citiususc/very
 
 ## Unreleased
 
+- Added `-gpu-device <id>` (alias `-gpu_device`) to select a specific CUDA device directly from the command line, plus short aliases `-o` (for `-out`) and `-t` (for `-threads`).
 - Scoped compiler options to the program and its tests. `-DBUILD_TESTING=OFF` omits test programs and CTest registration.
 - Updated help, version information, error prefixes and warnings about input alphabets and short branches.
 

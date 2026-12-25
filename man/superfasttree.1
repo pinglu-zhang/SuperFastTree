@@ -21,7 +21,7 @@ By default it writes Newick to standard output and diagnostics to standard error
 Supported input formats include FASTA, FASTQ, NEXUS, and interleaved PHYLIP, optionally compressed with gzip (zlib) or bzip2 (libbz2). If no input file is supplied, alignments are read from standard input.
 .SH COMMON OPTIONS
 .TP
-\fB\-out\fR \fIfile\fR
+\fB\-out\fR \fIfile\fR, \fB\-o\fR \fIfile\fR
 Write output Newick tree to \fIfile\fR instead of standard output.
 .TP
 \fB\-nt\fR
@@ -39,7 +39,7 @@ Enable discrete Gamma4 topology and branch-length search for unconstrained ML tr
 \fB\-double-precision\fR
 Use double-precision floating-point arithmetic (recommended for large alignments and branch-length refitting).
 .TP
-\fB\-threads\fR \fIN\fR
+\fB\-threads\fR \fIN\fR, \fB\-t\fR \fIN\fR
 Number of OpenMP worker threads (falls back to \fBOMP_NUM_THREADS\fR, then 1). For thread-count comparisons, keep the build, backend, seed and search settings fixed.
 .TP
 \fB\-threads-level\fR \fI0..4\fR
@@ -47,6 +47,9 @@ Cumulative parallelization scope: 0=NJ, 1=+profiles/splits, 2=+NNI, 3=+ML length
 .TP
 \fB\-ext\fR \fINAME\fR
 Select compute backend: \fBAUTO\fR (default: CUDA when compiled with CUDA and a GPU is available, else widest compiled CPU SIMD), \fBNONE\fR, \fBSSE\fR, \fBSSE3\fR, \fBAVX\fR, \fBAVX2\fR, \fBAVX512\fR, or \fBCUDA\fR.
+.TP
+\fB\-gpu-device\fR \fIID\fR
+Select a zero-based CUDA GPU device and require CUDA acceleration (CUDA builds only; alias \fB\-gpu_device\fR).
 .TP
 \fB\-intree\fR \fIfile\fR, \fB\-nome\fR, \fB\-mllen\fR
 Start from a given topology. Combine \fB\-intree\fR \fB\-nome\fR \fB\-mllen\fR to optimize ML branch lengths on a fixed topology.

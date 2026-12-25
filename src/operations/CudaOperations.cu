@@ -9,6 +9,26 @@ bool cudaAvailable() {
     return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
 }
 
+bool cudaSelectDevice(int device, std::string &error) {
+    int count = 0;
+    cudaError_t status = cudaGetDeviceCount(&count);
+    if (status != cudaSuccess || count <= 0) {
+        error = "No CUDA compatible device found";
+        return false;
+    }
+    if (device < 0 || device >= count) {
+        error = "CUDA device " + std::to_string(device) + " out of range (available: 0.." +
+                std::to_string(count - 1) + ")";
+        return false;
+    }
+    status = cudaSetDevice(device);
+    if (status != cudaSuccess) {
+        error = "Cannot select CUDA device " + std::to_string(device) + ": " + cudaGetErrorString(status);
+        return false;
+    }
+    return true;
+}
+
 namespace {
 constexpr int gap = 127;
 constexpr int block = 128;

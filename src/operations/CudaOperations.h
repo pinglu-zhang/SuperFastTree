@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <boost/align/aligned_allocator.hpp>
 #if defined(__AVX512F__)
 #include "AVX512Operations.h"
@@ -27,4 +28,5 @@ namespace veryfasttree {
     };
 
     bool cudaAvailable();
+    bool cudaSelectDevice(int device, std::string &error);
 }
