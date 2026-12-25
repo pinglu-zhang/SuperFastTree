@@ -441,27 +441,36 @@ void Alignment::readAlignment() {
         if ((int64_t) seqs[i].size() != nPos) {
             throw std::invalid_argument(strformat(
                     "Wrong number of characters for %s: expected %" PRId64 " but have %" PRId64 " instead.\n"
-                    "This sequence may be truncated, or another sequence may be too long.",
+                    "Input sequences must already be aligned to equal length (align unaligned sequences first, "
+                    "e.g. with supermuscle), or check whether a sequence is truncated.",
                     names[i].c_str(), nPos, seqs[i].size()));
         }
         if (options.diskComputing) { disk->release(seqs[i], disk_tmp); }
     }
-    /* Replace "." with "-" and warn if we find any */
-    /* If nucleotide sequences, replace U with T and N with X */
+    /* Replace "." with "-" and warn if we find any.
+       Normalize ASCII case for consistent Uniquify matching and lowercase RNA 'u'/'n' handling;
+       for nucleotide alignments, replace U with T and N with X. */
     bool findDot = false;
     #pragma omp parallel for schedule(static), reduction(||:findDot)
     for (int64_t i = 0; i < (int64_t) seqs.size(); i++) {
         size_t disk_tmp;
         if (options.diskComputing) { disk->load(seqs[i], disk_tmp); }
         for (int64_t j = 0; j < (int64_t) seqs[i].size(); j++) {
-            if (seqs[i][j] == '.') {
+            unsigned char ch = static_cast<unsigned char>(seqs[i][j]);
+            if (ch == '.') {
                 seqs[i][j] = '-';
                 findDot = true;
-            } else if (options.nCodes == 4) {
-                if (seqs[i][j] == 'U') {
-                    seqs[i][j] = 'T';
-                } else if (seqs[i][j] == 'N') {
-                    seqs[i][j] = 'X';
+            } else {
+                if (ch >= 'a' && ch <= 'z') {
+                    ch = static_cast<unsigned char>(ch - 'a' + 'A');
+                    seqs[i][j] = static_cast<char>(ch);
+                }
+                if (options.nCodes == 4) {
+                    if (ch == 'U') {
+                        seqs[i][j] = 'T';
+                    } else if (ch == 'N') {
+                        seqs[i][j] = 'X';
+                    }
                 }
             }
         }

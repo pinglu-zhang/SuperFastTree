@@ -1,5 +1,8 @@
 # SuperFastTree
 
+[![CI](https://github.com/pinglu-zhang/SuperFastTree/actions/workflows/ci.yml/badge.svg)](https://github.com/pinglu-zhang/SuperFastTree/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 SuperFastTree estimates approximately maximum-likelihood phylogenetic trees
 from protein and nucleotide alignments. It is based on [VeryFastTree 4.0.5](https://github.com/citiususc/veryfasttree)
 and [FastTree-2](http://www.microbesonline.org/fasttree/).
@@ -58,8 +61,8 @@ ctest --test-dir build-cpu --output-on-failure
 # Nucleotide tree (GTR + Gamma4 + double precision)
 ./build-cpu/superfasttree -nt -gtr -gamma -double-precision -threads 16 -out tree.nwk dna_aln.afa
 
-# Request CUDA on visible device 0
-CUDA_VISIBLE_DEVICES=0 ./build-cuda/superfasttree -lg -gamma -double-precision -threads 16 -ext CUDA -out tree.nwk protein_aln.afa
+# Request CUDA on GPU device 0
+./build-cuda/superfasttree -lg -gamma -double-precision -threads 16 -gpu-device 0 -out tree.nwk protein_aln.afa
 
 # Refit branch lengths on a binary starting tree
 ./build-cpu/superfasttree -nome -mllen -intree consensus.nwk -lg -gamma -double-precision -threads 16 -out consensus_mllen.nwk protein_aln.afa

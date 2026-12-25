@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+message: "If you use SuperFastTree, please cite this repository and the upstream VeryFastTree and FastTree-2 publications."
+title: "SuperFastTree"
+version: "1.0.0"
+license: "GPL-3.0-only"
+repository-code: "https://github.com/pinglu-zhang/SuperFastTree"
+authors:
+  - family-names: "Zhang"
+    given-names: "Pinglu"
+references:
+  - type: article
+    title: "Efficient phylogenetic tree inference for massive taxonomic datasets: harnessing the power of a server to analyze 1 million taxa"
+    authors:
+      - family-names: "Piñeiro"
+        given-names: "César"
+      - family-names: "Pichel"
+        given-names: "Juan C."
+    journal: "GigaScience"
+    volume: 13
+    year: 2024
+    doi: "10.1093/gigascience/giae055"
+  - type: article
+    title: "VeryFastTree: speeding up the estimation of phylogenies for large alignments through parallelization and vectorization strategies"
+    authors:
+      - family-names: "Piñeiro"
+        given-names: "César"
+      - family-names: "Abuín"
+        given-names: "José M."
+      - family-names: "Pichel"
+        given-names: "Juan C."
+    journal: "Bioinformatics"
+    volume: 36
+    issue: 17
+    start: 4658
+    end: 4659
+    year: 2020
+    doi: "10.1093/bioinformatics/btaa582"
+  - type: article
+    title: "FastTree 2 – Approximately Maximum-Likelihood Trees for Large Alignments"
+    authors:
+      - family-names: "Price"
+        given-names: "Morgan N."
+      - family-names: "Dehal"
+        given-names: "Paramvir S."
+      - family-names: "Arkin"
+        given-names: "Adam P."
+    journal: "PLoS ONE"
+    volume: 5
+    issue: 3
+    year: 2010
+    doi: "10.1371/journal.pone.0009490"

@@ -54,6 +54,21 @@ def main():
         proc = subprocess.run([binary, "-t", "1", "-nt", "-o", short_out, fa], cwd=root,
                               capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0 and short_out.read_text().strip().endswith(";"), proc
+
+        # Lowercase RNA 'u' must match uppercase DNA 'T' without unknown-character warnings
+        rna_fa = root / "rna_lower.fa"
+        rna_fa.write_text("".join(f">{k}\n{v.lower().replace('t', 'u')}\n" for k, v in data.items()))
+        proc_rna = subprocess.run([binary, "-t", "1", "-nt", rna_fa], cwd=root,
+                                  capture_output=True, text=True, timeout=60)
+        assert proc_rna.returncode == 0 and "Ignored unknown character u" not in proc_rna.stderr, proc_rna
+        assert proc_rna.stdout.strip() == short_out.read_text().strip(), (proc_rna.stdout, short_out.read_text())
+
+        # Unaligned FASTA error should clearly mention alignment requirement
+        unaligned = root / "unaligned.fa"
+        unaligned.write_text(">A\nACGTACGT\n>B\nACGT\n>C\nACGTAC\n>D\nACGTA\n")
+        proc_unaligned = subprocess.run([binary, "-t", "1", "-nt", unaligned], cwd=root,
+                                        capture_output=True, text=True, timeout=60)
+        assert proc_unaligned.returncode > 0 and "aligned to equal length" in proc_unaligned.stderr, proc_unaligned
         for flag in ("-logdist", "-exactml", "-mlexact"):
             err = check_options("-nt", "-close", "0.7", "-refresh", "0.8",
                                 "-mlacc", "3", flag, valid=True)
