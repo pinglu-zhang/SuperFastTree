@@ -1,6 +1,8 @@
 # SuperFastTree
 
 [![CI](https://github.com/pinglu-zhang/SuperFastTree/actions/workflows/ci.yml/badge.svg)](https://github.com/pinglu-zhang/SuperFastTree/actions/workflows/ci.yml)
+[![Conda](https://img.shields.io/conda/vn/malab/superfasttree.svg)](https://anaconda.org/malab/superfasttree)
+[![Docker](https://img.shields.io/docker/v/pingluzhang/superfasttree?label=docker&sort=semver)](https://hub.docker.com/r/pingluzhang/superfasttree)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 SuperFastTree 1.0.0 estimates approximately maximum-likelihood phylogenetic trees
@@ -34,7 +36,35 @@ SuperFastTree is part of a three-repository phylogenetics toolkit:
 
 ## Quick Start
 
-### 1. Build from Source (CMake)
+### 1. Install via Conda or Docker (Recommended)
+
+Prebuilt Linux x86_64 binaries target `glibc >= 2.17` (CentOS 7+ / Ubuntu 16.04+ / modern HPC clusters) and `x86-64-v3` (AVX2/FMA). CUDA builds support NVIDIA GPUs from Volta (`sm_70`) through Blackwell (`sm_120`).
+
+```bash
+# Conda (auto-selects CUDA 12 on GPU hosts, or pure CPU on CPU-only hosts)
+conda install -c malab -c conda-forge superfasttree
+
+# Force the pure-CPU Conda build on a GPU host
+conda install -c malab -c conda-forge "superfasttree=1.0.0=cpu_*"
+```
+
+```bash
+# Docker — CPU image
+docker pull pingluzhang/superfasttree:1.0.0
+docker run --rm -v "$PWD:/data" pingluzhang/superfasttree:1.0.0 \
+  -lg -gamma -double-precision -t 16 -o /data/tree.nwk /data/proteins.afa
+
+# Docker — CPU + CUDA 12.8 image
+docker pull pingluzhang/superfasttree:1.0.0-cuda
+docker run --rm --gpus all -v "$PWD:/data" pingluzhang/superfasttree:1.0.0-cuda \
+  -lg -gamma -double-precision -t 16 -gpu-device 0 -o /data/tree.nwk /data/proteins.afa
+
+# Singularity / Apptainer (HPC)
+singularity exec --nv docker://pingluzhang/superfasttree:1.0.0-cuda \
+  superfasttree -lg -gamma -double-precision -t 16 -gpu-device 0 -o tree.nwk proteins.afa
+```
+
+### 2. Build from Source (CMake)
 
 Requires a C++11 compiler with OpenMP and CMake. Third-party dependencies are bundled in `libs/`.
 
@@ -61,14 +91,14 @@ cmake --install build-cpu --prefix "$HOME/.local"
 
 Pass `-DBUILD_TESTING=OFF` to build only the `superfasttree` executable without test targets. A multi-stage [`Dockerfile`](Dockerfile) is also provided for CPU and CUDA container builds.
 
-### 2. Verify with Built-In Tests
+### 3. Verify with Built-In Tests
 
 ```bash
 ./build-cpu/superfasttree --version
 ctest --test-dir build-cpu --output-on-failure
 ```
 
-### 3. Common Usage
+### 4. Common Usage
 
 SuperFastTree accepts standard FastTree-2 and VeryFastTree options. Run `superfasttree --help` for common options or `superfasttree -expert` for the full list.
 
