@@ -128,7 +128,7 @@ superfasttree -nome -mllen -intree consensus.nwk -lg -gamma -double-precision -t
 - [Models and Gamma4 search](docs/GAMMA_AND_MODELS.md) — Gamma4 refinement conditions, local support, and determinism.
 - [CUDA guide](docs/GPU_GUIDE.md) — backend selection, multi-GPU workflows, and CUDA tests.
 - [Validation](docs/VALIDATION.md) — CLI checks, thread-count comparisons, and CPU/CUDA parity tests.
-- [Troubleshooting](docs/TROUBLESHOOTING.md) and [helper tools](tools/README.md) — diagnostics and run inspection.
+- [Troubleshooting](docs/TROUBLESHOOTING.md) — diagnostics, memory limits, and common errors.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines and [CHANGELOG.md](CHANGELOG.md) for release notes.
 

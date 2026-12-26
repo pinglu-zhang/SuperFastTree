@@ -8,7 +8,6 @@
 | [CUDA GPU Guide](GPU_GUIDE.md) | Compiling with `-DUSE_CUDA=ON`, `-ext AUTO` vs `-ext CUDA`, multi-arch `CUDA_ARCH`, multi-GPU ensemble parallelism, and running the CUDA parity CTest suite. |
 | [Troubleshooting & FAQ](TROUBLESHOOTING.md) | Fixing `Illegal instruction`, `vm.max_map_count` disk-computing limits, Newick special characters (`-quote`), quiet logging, and frequently asked questions. |
 | [Validation](VALIDATION.md) | Build checks, thread-count comparisons and CUDA tests. |
-| [Helper Scripts (`tools/`)](../tools/README.md) | RF tree comparison (`treecmp.py`), CPU/RAM profiler (`prof`), and log/plot summaries (`vftsum.py`, `vftplot.py`). |
 
 ## Example on an x86-64-v3 host
 
