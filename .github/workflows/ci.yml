@@ -117,8 +117,17 @@ jobs:
         shell: pwsh
         run: |
           .\build\Release\superfasttree.exe --version
-          ctest --test-dir build -C Release --output-on-failure
-          python tests\check_release_cli.py .\build\Release\superfasttree.exe
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::superfasttree.exe --version failed ($LASTEXITCODE)"; exit $LASTEXITCODE }
+          ctest --test-dir build -C Release --output-on-failure 2>&1 | Tee-Object -FilePath test.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content test.log -Tail 15 | ForEach-Object { Write-Output "::error::$_" }
+            exit $LASTEXITCODE
+          }
+          python tests\check_release_cli.py .\build\Release\superfasttree.exe 2>&1 | Tee-Object -FilePath cli.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content cli.log -Tail 15 | ForEach-Object { Write-Output "::error::$_" }
+            exit $LASTEXITCODE
+          }
           Compress-Archive -Path .\build\Release\superfasttree.exe -DestinationPath SuperFastTree-1.0.0-windows-x86_64-cpu.zip -Force
 
       - uses: actions/upload-artifact@v4
