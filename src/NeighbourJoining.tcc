@@ -2726,7 +2726,7 @@ AbsNeighbourJoining(void)::averageProfile(Profile &out, Profile &profile1, Profi
                 }
             }
         };
-        if (out.nVectors >= 1024 && options.threads > 1 && !omp_get_level()) {
+        if (out.nVectors >= 1024 && options.threads > 1 && !omp_in_parallel()) {
             #pragma omp parallel
             {
                 const int tid = omp_get_thread_num(), team = omp_get_num_threads();
@@ -5849,14 +5849,14 @@ AbsNeighbourJoining(void)::scoreBestHits(int64_t nActive, std::vector<Besthit> &
     if (gpu && !row && out.size() >= 12 && batchCandidates(out, nActive, false)) return;
 #endif
     if (!row && !out.empty()) prepareScan(out.front().i, out.size(), scan);
-    if (outprofile.codeDistDirty && !omp_get_level()) {
+    if (outprofile.codeDistDirty && !omp_in_parallel()) {
         const int64_t stale = nActive + (int64_t) (nActive * options.staleOutLimit);
         int64_t expired = 0;
         for (const auto &hit : out) expired += nOutDistActive[hit.j] > stale;
         prepareOutDistances(expired);
     }
     const int workers = std::min(options.threads, 16);
-    const bool parallel = workers > 1 && out.size() * nPos >= 16384 && !omp_get_level();
+    const bool parallel = workers > 1 && out.size() * nPos >= 16384 && !omp_in_parallel();
     auto scoreSlice = [&](int64_t begin, int64_t end) {
         if (!scan.sites.empty()) {
             Besthit *groups[3][4];
