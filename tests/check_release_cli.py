@@ -95,9 +95,14 @@ def main():
         assert run(*fixed, tree, fa) == first
 
         original = fa.read_bytes()
+        conflict_cases = [("-out", fa), ("-out", "file", "-log", "./file")]
         alias = root / "alias"
-        alias.symlink_to(fa)
-        for args in (("-out", fa), ("-log", alias), ("-out", "file", "-log", "./file")):
+        try:
+            alias.symlink_to(fa)
+            conflict_cases.append(("-log", alias))
+        except OSError:
+            pass  # Unprivileged Windows hosts may disallow symlinks
+        for args in conflict_cases:
             run(*args, fa, fail=True)
         assert fa.read_bytes() == original
         distances = root / "distances.txt"

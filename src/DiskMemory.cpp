@@ -49,7 +49,11 @@ DiskMemory::DiskMemory(const std::string &path, const std::string &name, size_t 
     if (size == 0 || size > static_cast<size_t>((std::numeric_limits<FileSize>::max)()))
         throw std::invalid_argument("Invalid mapping size for " + context);
 
+#ifdef _MSC_VER
+    int fd = _open(file.c_str(), _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
     int fd = open(file.c_str(), O_RDWR | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+#endif
     if (fd == -1)
         throw failure("Cannot create", errno);
     void *mem = MAP_FAILED;
