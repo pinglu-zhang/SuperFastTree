@@ -1,12 +1,12 @@
 # Installation & Build Guide
 
-SuperFastTree distributes prebuilt Linux x86_64 binaries via Conda and Docker, and can also be compiled from source with CMake (all third-party dependencies — `CLI11`, `bxzstr`, `zlib`, `bzip2`, `robin-map`, `xxhash`, Boost headers — are bundled in `libs/`).
+SuperFastTree distributes prebuilt packages via Conda (**Linux x86_64**, **macOS Apple Silicon `osx-arm64`**, and **Windows x86_64**) and Docker (Linux CPU & CUDA), and can also be compiled from source with CMake (all third-party dependencies — `CLI11`, `bxzstr`, `zlib`, `bzip2`, `robin-map`, `xxhash`, Boost headers — are bundled in `libs/`).
 
 ---
 
 ## 1. Prebuilt Packages (Conda & Docker — Recommended)
 
-Prebuilt packages target Linux x86_64 (`glibc >= 2.17`, `x86-64-v3`), with CUDA 12 builds covering NVIDIA Volta (`sm_70`) through Blackwell (`sm_120`).
+Prebuilt Conda packages cover **Linux x86_64** (`glibc >= 2.17`, `x86-64-v3`, CPU + CUDA 12 covering NVIDIA Volta `sm_70` through Blackwell `sm_120`), **macOS Apple Silicon (`osx-arm64`)**, and **Windows x86_64 (`win-64`)**.
 
 ### Conda
 

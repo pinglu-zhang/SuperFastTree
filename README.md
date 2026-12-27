@@ -38,7 +38,7 @@ SuperFastTree is part of a three-repository phylogenetics toolkit:
 
 ### 1. Install via Conda or Docker (Recommended)
 
-Prebuilt Linux x86_64 binaries target `glibc >= 2.17` (CentOS 7+ / Ubuntu 16.04+ / modern HPC clusters) and `x86-64-v3` (AVX2/FMA). CUDA builds support NVIDIA GPUs from Volta (`sm_70`) through Blackwell (`sm_120`).
+Prebuilt Conda packages are available for **Linux x86_64** (`glibc >= 2.17`, `x86-64-v3`, CPU + CUDA 12 covering NVIDIA Volta `sm_70` through Blackwell `sm_120`), **macOS Apple Silicon (`osx-arm64`)**, and **Windows x86_64 (`win-64`)**. Docker images provide Linux x86_64 CPU and CUDA 12.8 environments.
 
 ```bash
 # Conda (auto-selects CUDA 12 on GPU hosts, or pure CPU on CPU-only hosts)
