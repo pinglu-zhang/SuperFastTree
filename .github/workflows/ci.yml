@@ -109,7 +109,7 @@ jobs:
           }
           cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath build.log -Append
           if ($LASTEXITCODE -ne 0) {
-            Get-Content build.log -Tail 15 | ForEach-Object { Write-Output "::error::$_" }
+            Select-String -Path build.log -Pattern "error C|error LNK|fatal error|CMake Error|error:" | Select-Object -First 15 | ForEach-Object { Write-Output "::error::$($_.Line)" }
             exit $LASTEXITCODE
           }
 
