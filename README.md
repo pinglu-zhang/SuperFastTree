@@ -64,32 +64,42 @@ singularity exec --nv docker://pingluzhang/superfasttree:1.0.0-cuda \
   superfasttree -lg -gamma -double-precision -t 16 -gpu-device 0 -o tree.nwk proteins.afa
 ```
 
-### 2. Build from Source (CMake)
+### 2. Build from Source (Linux, macOS, and Windows — CMake)
 
-Requires a C++11 compiler with OpenMP and CMake. Third-party dependencies are bundled in `libs/`.
+Requires a C++11 compiler with OpenMP and CMake. All third-party dependencies are bundled in `libs/`.
 
 ```bash
 git clone https://github.com/pinglu-zhang/SuperFastTree.git
 cd SuperFastTree
 
-# Native CPU build for the local host
+# Linux: native CPU build for the local host
 cmake -B build-cpu && cmake --build build-cpu -j"$(nproc)"
 
-# Portable CPU build (x86-64-v3: AVX2 + FMA)
+# Linux: portable CPU build (x86-64-v3: AVX2 + FMA)
 cmake -B build-portable -DPORTABLE=ON && cmake --build build-portable -j"$(nproc)"
 
-# CPU + CUDA build for a specific GPU architecture (e.g. A100=80, RTX 4090=89, H100=90)
+# Linux: CPU + CUDA build for a specific GPU architecture (e.g. A100=80, RTX 4090=89, H100=90)
 cmake -B build-cuda -DUSE_CUDA=ON -DCUDA_ARCH=80 && cmake --build build-cuda -j"$(nproc)"
 
-# Portable CPU + multi-architecture CUDA fatbin (all architectures supported by installed nvcc)
+# Linux: portable CPU + multi-architecture CUDA fatbin
 cmake -B build-cuda-portable -DPORTABLE=ON -DUSE_CUDA=ON
 cmake --build build-cuda-portable -j"$(nproc)"
 
-# Install one configuration (example: native CPU build)
+# macOS (Apple Silicon ARM64 & Intel, CPU)
+brew install libomp
+cmake -B build -DPORTABLE=ON -DUSE_CUDA=OFF
+cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+# Windows (PowerShell / Visual Studio MSVC, portable AVX2 CPU)
+cmake -B build -DPORTABLE=ON -DUSE_CUDA=OFF
+cmake --build build --config Release --parallel
+# Output: build\Release\superfasttree.exe
+
+# Install one configuration on Linux/macOS
 cmake --install build-cpu --prefix "$HOME/.local"
 ```
 
-Pass `-DBUILD_TESTING=OFF` to build only the `superfasttree` executable without test targets. A multi-stage [`Dockerfile`](Dockerfile) is also provided for CPU and CUDA container builds.
+Pass `-DBUILD_TESTING=OFF` to build only the `superfasttree` executable without test targets. On Windows, you can also run the Linux CPU/CUDA images directly via **Docker Desktop (`--gpus all`)** or **WSL2 + Conda**. A multi-stage [`Dockerfile`](Dockerfile) is also provided for CPU and CUDA container builds.
 
 ### 3. Verify with Built-In Tests
 

@@ -44,9 +44,9 @@ singularity exec --nv docker://pingluzhang/superfasttree:1.0.0-cuda \
 
 | Component | Requirement |
 | :--- | :--- |
-| **OS** | Linux (recommended), macOS, or Windows (MSVC) |
+| **OS** | Linux x86_64 (CPU & CUDA), macOS Apple Silicon / Intel (CPU), or Windows x86_64 (MSVC CPU / optional CUDA, or WSL2 / Docker Desktop) |
 | **CMake** | `3.5+` (`3.18+` recommended for CUDA builds) |
-| **C++ Compiler** | C++11 with OpenMP (GCC 9+ for host CPU builds, GCC 11+ for `-march=x86-64-v3`) |
+| **C++ Compiler** | C++11 with OpenMP (Linux: GCC 9+ / GCC 11+ for `-march=x86-64-v3`; macOS: Apple Clang + Homebrew `libomp`; Windows: Visual Studio 2022 MSVC) |
 | **CUDA Toolkit** *(optional)* | CUDA Toolkit `11.8+` / `12.x` (`nvcc` + `libcudart`) for `-DUSE_CUDA=ON` |
 
 ```bash
@@ -70,6 +70,32 @@ cmake -B build-cuda -DUSE_CUDA=ON -DCUDA_ARCH=80 && cmake --build build-cuda -j"
 cmake -B build-cuda-portable -DPORTABLE=ON -DUSE_CUDA=ON -DCUDA_ARCH="70;75;80;86;89;90;100;120"
 cmake --build build-cuda-portable -j"$(nproc)"
 ```
+
+### macOS (Apple Silicon & Intel — CPU)
+
+CMake automatically detects Homebrew `libomp` and skips x86-only flags on ARM64:
+
+```bash
+brew install libomp
+cmake -B build -DPORTABLE=ON -DUSE_CUDA=OFF
+cmake --build build -j"$(sysctl -n hw.ncpu)"
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$HOME/.local"
+```
+
+### Windows (Visual Studio MSVC — CPU & Optional CUDA)
+
+In PowerShell or a Developer Command Prompt (Visual Studio 2022 + CMake):
+
+```powershell
+# Portable AVX2 CPU build
+cmake -B build -DPORTABLE=ON -DUSE_CUDA=OFF
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\superfasttree.exe --version
+```
+
+Add `build\Release` (or copy `superfasttree.exe`) to your Windows `PATH`. Windows GPU users can also pass `-DUSE_CUDA=ON` with CUDA Toolkit installed, or run the prebuilt Linux CUDA container via **Docker Desktop (`--gpus all`)** or **WSL2 + Conda**.
 
 ### All CMake Configuration Options
 
