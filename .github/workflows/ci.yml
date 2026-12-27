@@ -65,7 +65,7 @@ jobs:
 
   macos-arm64:
     name: macOS ARM64 (Apple Silicon CPU + CTest)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
