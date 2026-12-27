@@ -9,6 +9,15 @@
 #include <cstring>
 #include <cstdlib>
 #include <sys/stat.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <bxzstr.hpp>
 
 std::string isNotEmpty(const std::string &input) {
@@ -624,7 +633,25 @@ static std::string normalizedPath(const std::string &path) {
 static void checkPaths(const std::string &a, const std::string &b) {
     if (a.empty() || b.empty()) return;
     bool same = normalizedPath(a) == normalizedPath(b);
-#ifndef _WIN32
+#ifdef _WIN32
+    if (!same) {
+        auto getInfo = [](const std::string &p, BY_HANDLE_FILE_INFORMATION &info) -> bool {
+            HANDLE h = CreateFileA(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return false;
+            BOOL ok = GetFileInformationByHandle(h, &info);
+            CloseHandle(h);
+            return ok != 0;
+        };
+        BY_HANDLE_FILE_INFORMATION ia, ib;
+        if (getInfo(a, ia) && getInfo(b, ib) &&
+            ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+            ia.nFileIndexHigh == ib.nFileIndexHigh &&
+            ia.nFileIndexLow == ib.nFileIndexLow) {
+            same = true;
+        }
+    }
+#else
     struct stat sa, sb;
     same = same || (stat(a.c_str(), &sa) == 0 && stat(b.c_str(), &sb) == 0 &&
                     sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino);
