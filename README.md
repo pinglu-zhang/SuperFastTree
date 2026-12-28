@@ -2,7 +2,6 @@
 
 [![CI](https://github.com/pinglu-zhang/SuperFastTree/actions/workflows/ci.yml/badge.svg)](https://github.com/pinglu-zhang/SuperFastTree/actions/workflows/ci.yml)
 [![Conda](https://img.shields.io/conda/vn/malab/superfasttree.svg)](https://anaconda.org/malab/superfasttree)
-[![Conda Platforms](https://img.shields.io/conda/pn/malab/superfasttree.svg?label=conda%20platforms)](https://anaconda.org/malab/superfasttree)
 [![Docker](https://img.shields.io/docker/v/pingluzhang/superfasttree?label=docker&sort=semver)](https://hub.docker.com/r/pingluzhang/superfasttree)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)](docs/INSTALLATION.md)
 [![glibc](https://img.shields.io/badge/glibc-%3E%3D%202.17-brightgreen.svg)](docs/INSTALLATION.md)
