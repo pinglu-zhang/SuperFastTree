@@ -74,7 +74,7 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
     description << padd << "[-log logfile]" << std::endl;
     description << padd << "[ alignment_file ]" << std::endl;
     description << padd << "[ -threads 1 ] [ -threads-level 4 ] [ -threads-ptw 50 ] [-threads-verbose]" << std::endl;
-    description << padd << "[ -double-precision ] [ -ext AUTO ] [ -gpu-device N ] [ -fastexp 0 ]" << std::endl;
+    description << padd << "[ -double-precision ] [ -gpu ] [ -gpu-device N ] [ -ext AUTO ] [ -fastexp 0 ]" << std::endl;
     description << padd << "[ -disk-computing ] [ -disk-computing-path ./ ] [ -disk-dynamic-limit inf ]" << std::endl;
     description << padd << "[ -relative-progress ]" << std::endl;
     description << padd << "[ -out output_newick_file | > newick_tree]" << std::endl;
@@ -483,13 +483,18 @@ void cli(CLI::App &app, std::string &name, std::string &version, std::string &fl
             group(optimizations);
 
     app.add_set_ignore_case("-ext", options.extension, {"AUTO", "NONE", "SSE", "SSE3", "AVX", "AVX2", "AVX512", "CUDA"},
-                            "select the acceleration backend. AUTO (default) chooses CUDA when compiled with CUDA and "
-                            "a GPU is available, otherwise the widest compiled CPU SIMD (AVX512 > AVX2 > SSE3 > NONE). "
+                            "select the acceleration backend. AUTO (default) chooses the widest compiled CPU SIMD "
+                            "(AVX512 > AVX2 > SSE3 > NONE). Pass -gpu (or -ext CUDA) to request CUDA GPU acceleration "
+                            "with automatic fallback to CPU if no compatible GPU is available. "
                             "Available: AUTO, NONE, SSE, SSE3, AVX, AVX2, AVX512, CUDA")->type_name("name")
             ->group(optimizations)->default_val("AUTO");
 
+    app.add_flag("-gpu,--gpu", options.useGpu,
+                 "enable CUDA GPU acceleration (default: CPU; automatically falls back to CPU if no compatible GPU is available)")
+            ->group(optimizations);
+
     app.add_option("-gpu-device,-gpu_device", options.gpuDevice,
-                   "select a zero-based CUDA device index and require CUDA acceleration (CUDA builds only)")
+                   "select a zero-based CUDA device index and enable CUDA acceleration (falls back to CPU if unavailable)")
             ->type_name("id")->check(Min(0))->group(optimizations);
 
     app.add_option("-fastexp", options.fastexp,
@@ -605,6 +610,8 @@ void basicCli(CLI::App &app, std::string &name, std::string &version, std::strin
 
     app.get_option("-ext")->group(common);
 
+    app.get_option("-gpu")->group(common);
+
     app.get_option("-gpu-device")->group(common);
 
     app.get_option("-expert")->description("show all options")->group(common);
@@ -700,11 +707,10 @@ int main(int argc, char *argv[]) try {
     if (options.gpuDevice >= 0) {
         if (options.extension != "AUTO" && options.extension != "CUDA")
             throw std::invalid_argument("-gpu-device cannot be used with CPU backend " + options.extension);
-#if !USE_CUDA
-        throw std::invalid_argument("-gpu-device requires a CUDA-enabled build");
-#else
-        options.extension = "CUDA";
-#endif
+        options.useGpu = true;
+    }
+    if (options.useGpu && options.extension != "AUTO" && options.extension != "CUDA") {
+        throw std::invalid_argument("-gpu cannot be used with CPU backend " + options.extension);
     }
 
     checkPaths(options.outFileName, options.logFileName);

@@ -42,27 +42,47 @@ extern template class veryfasttree::VeryFastTreeImpl<double, veryfasttree::CudaO
 
 using namespace veryfasttree;
 
+namespace {
+std::string bestCpuExtension() {
+    #if defined(__AVX512F__)
+    return "AVX512";
+    #elif defined(__AVX__)
+    return "AVX2";
+    #elif defined(__SSE2__)
+    return "SSE3";
+    #else
+    return "NONE";
+    #endif
+}
+}
+
 VeryFastTree::VeryFastTree(const Options &options) : options(options) {}
 
 void VeryFastTree::settings(std::ostream &log) {
-    #if USE_CUDA
-    if (options.gpuDevice >= 0) {
-        std::string cudaErr;
-        if (!cudaSelectDevice(options.gpuDevice, cudaErr))
-            throw std::runtime_error(cudaErr);
-    }
-    if (options.extension == "AUTO" && cudaAvailable()) options.extension = "CUDA";
-    #endif
-    if (options.extension == "AUTO") {
-        #if defined(__AVX512F__)
-        options.extension = "AVX512";
-        #elif defined(__AVX__)
-        options.extension = "AVX2";
-        #elif defined(__SSE2__)
-        options.extension = "SSE3";
+    const bool wantCuda = options.useGpu || options.extension == "CUDA";
+    if (wantCuda) {
+        #if USE_CUDA
+        std::string cudaErr, gpuName;
+        const int reqDev = options.gpuDevice >= 0 ? options.gpuDevice : 0;
+        if (cudaProbeDevice(reqDev, cudaErr, &gpuName)) {
+            options.extension = "CUDA";
+            options.gpuDevice = reqDev;
+        } else {
+            const std::string fallback = bestCpuExtension();
+            std::cerr << "superfasttree: warning: CUDA requested but unavailable (" << cudaErr
+                      << "); falling back to CPU (" << fallback << ")" << std::endl;
+            options.extension = fallback;
+            options.gpuDevice = -1;
+        }
         #else
-        options.extension = "NONE";
+        const std::string fallback = bestCpuExtension();
+        std::cerr << "superfasttree: warning: CUDA requested but this build does not include CUDA support"
+                  << "; falling back to CPU (" << fallback << ")" << std::endl;
+        options.extension = fallback;
+        options.gpuDevice = -1;
         #endif
+    } else if (options.extension == "AUTO") {
+        options.extension = bestCpuExtension();
     }
 
     if (options.nni == 0) {

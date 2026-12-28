@@ -29,4 +29,5 @@ namespace veryfasttree {
 
     bool cudaAvailable();
     bool cudaSelectDevice(int device, std::string &error);
+    bool cudaProbeDevice(int device, std::string &error, std::string *deviceName = nullptr);
 }

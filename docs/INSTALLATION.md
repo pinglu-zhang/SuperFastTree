@@ -4,36 +4,35 @@ SuperFastTree distributes prebuilt packages via Conda (**Linux x86_64**, **macOS
 
 ---
 
-## 1. Prebuilt Packages (Conda & Docker — Recommended)
+## 1. Prebuilt Packages (Conda & Docker — Single Unified Install)
 
-Prebuilt Conda packages cover **Linux x86_64** (`glibc >= 2.17`, `x86-64-v3`, CPU + CUDA 12 covering NVIDIA Volta `sm_70` through Blackwell `sm_120`), **macOS Apple Silicon (`osx-arm64`)**, and **Windows x86_64 (`win-64`)**.
+Both Conda and Docker distribute a **single unified binary** (no separate CPU vs. GPU install). Execution uses **CPU by default**; pass `-gpu` (or `-gpu-device N`) to enable CUDA 12 acceleration, with automatic fallback to CPU if no compatible GPU is present.
+
+Prebuilt Conda packages cover **Linux x86_64** (unified CPU + CUDA 12, `glibc >= 2.17`, `x86-64-v3`, Volta `sm_70` through Blackwell `sm_120`), **macOS Apple Silicon (`osx-arm64`)**, and **Windows x86_64 (`win-64`)**.
 
 ### Conda
 
 ```bash
-# Auto-selects CUDA 12 on GPU hosts, or pure CPU on CPU-only hosts
 conda install -c malab -c conda-forge superfasttree
-
-# Force the pure-CPU build on a GPU host
-conda install -c malab -c conda-forge "superfasttree=1.0.0=cpu_*"
 ```
 
 ### Docker & Singularity / Apptainer
 
 ```bash
-# CPU image
+# Single unified CPU + CUDA 12 image
 docker pull pingluzhang/superfasttree:1.0.0
+
+# CPU run (default)
 docker run --rm -v "$PWD:/data" pingluzhang/superfasttree:1.0.0 \
   -lg -gamma -double-precision -t 16 -o /data/tree.nwk /data/proteins.afa
 
-# CPU + CUDA 12.8 image
-docker pull pingluzhang/superfasttree:1.0.0-cuda
-docker run --rm --gpus all -v "$PWD:/data" pingluzhang/superfasttree:1.0.0-cuda \
-  -lg -gamma -double-precision -t 16 -gpu-device 0 -o /data/tree.nwk /data/proteins.afa
+# CUDA GPU run (falls back to CPU if no compatible GPU is available)
+docker run --rm --gpus all -v "$PWD:/data" pingluzhang/superfasttree:1.0.0 \
+  -lg -gamma -double-precision -t 16 -gpu -o /data/tree.nwk /data/proteins.afa
 
 # Singularity / Apptainer (HPC clusters)
-singularity exec --nv docker://pingluzhang/superfasttree:1.0.0-cuda \
-  superfasttree -lg -gamma -double-precision -t 16 -gpu-device 0 -o tree.nwk proteins.afa
+singularity exec --nv docker://pingluzhang/superfasttree:1.0.0 \
+  superfasttree -lg -gamma -double-precision -t 16 -gpu -o tree.nwk proteins.afa
 ```
 
 ---

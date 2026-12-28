@@ -103,6 +103,7 @@ namespace veryfasttree {
         bool doublePrecision = false;
         int fastexp = 0;
         std::string extension;
+        bool useGpu = false;
         int gpuDevice = -1;
         bool diskComputing = false;
         bool diskDynamicComputing = false;

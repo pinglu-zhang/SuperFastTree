@@ -54,6 +54,14 @@ def main():
         proc = subprocess.run([binary, "-t", "1", "-nt", "-o", short_out, fa], cwd=root,
                               capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0 and short_out.read_text().strip().endswith(";"), proc
+        assert "with CUDA" not in proc.stderr, proc.stderr
+
+        # -gpu without a visible GPU (or in a CPU-only build) must warn and fall back cleanly to CPU
+        env_nogpu = dict(**__import__("os").environ, CUDA_VISIBLE_DEVICES="")
+        proc_gpu_fb = subprocess.run([binary, "-t", "1", "-nt", "-gpu", fa], cwd=root,
+                                     env=env_nogpu, capture_output=True, text=True, timeout=60)
+        assert proc_gpu_fb.returncode == 0 and proc_gpu_fb.stdout.strip() == short_out.read_text().strip(), proc_gpu_fb
+        assert "falling back to CPU" in proc_gpu_fb.stderr, proc_gpu_fb
 
         # Lowercase RNA 'u' must match uppercase DNA 'T' without unknown-character warnings
         rna_fa = root / "rna_lower.fa"

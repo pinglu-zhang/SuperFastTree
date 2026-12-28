@@ -4,29 +4,64 @@
 #include <algorithm>
 
 namespace veryfasttree {
-bool cudaAvailable() {
-    int count;
-    return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+namespace {
+__global__ void sftProbeKernel() {}
 }
 
-bool cudaSelectDevice(int device, std::string &error) {
+bool cudaProbeDevice(int device, std::string &error, std::string *deviceName) {
     int count = 0;
     cudaError_t status = cudaGetDeviceCount(&count);
-    if (status != cudaSuccess || count <= 0) {
-        error = "No CUDA compatible device found";
+    if (status != cudaSuccess) {
+        cudaGetLastError();
+        error = std::string("CUDA device query failed: ") + cudaGetErrorString(status);
         return false;
     }
-    if (device < 0 || device >= count) {
-        error = "CUDA device " + std::to_string(device) + " out of range (available: 0.." +
+    if (count <= 0) {
+        error = "no CUDA devices available";
+        return false;
+    }
+    const int dev = device >= 0 ? device : 0;
+    if (dev >= count) {
+        error = "CUDA device " + std::to_string(dev) + " out of range (available: 0.." +
                 std::to_string(count - 1) + ")";
         return false;
     }
-    status = cudaSetDevice(device);
+    status = cudaSetDevice(dev);
     if (status != cudaSuccess) {
-        error = "Cannot select CUDA device " + std::to_string(device) + ": " + cudaGetErrorString(status);
+        cudaGetLastError();
+        error = "cannot select CUDA device " + std::to_string(dev) + ": " + cudaGetErrorString(status);
         return false;
     }
+    cudaFuncAttributes attr{};
+    status = cudaFuncGetAttributes(&attr, sftProbeKernel);
+    if (status == cudaSuccess) {
+        sftProbeKernel<<<1, 1>>>();
+        status = cudaGetLastError();
+        if (status == cudaSuccess) {
+            status = cudaDeviceSynchronize();
+        }
+    }
+    if (status != cudaSuccess) {
+        cudaGetLastError();
+        error = std::string("GPU/driver incompatible with this CUDA build: ") + cudaGetErrorString(status);
+        return false;
+    }
+    if (deviceName) {
+        cudaDeviceProp prop{};
+        if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
+            *deviceName = prop.name;
+        }
+    }
     return true;
+}
+
+bool cudaAvailable() {
+    std::string err;
+    return cudaProbeDevice(0, err, nullptr);
+}
+
+bool cudaSelectDevice(int device, std::string &error) {
+    return cudaProbeDevice(device, error, nullptr);
 }
 
 namespace {
