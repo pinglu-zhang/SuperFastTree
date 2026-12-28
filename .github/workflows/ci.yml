@@ -63,6 +63,58 @@ jobs:
           name: superfasttree-linux-x86_64-cpu
           path: build/superfasttree
 
+  cuda-compile:
+    name: Linux x86_64 (Unified CUDA 12 Compile + CTest + Fallback Check)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup micromamba with CUDA 12.8 static toolkit, GCC 12 & CMake
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: cuda-build
+          create-args: >-
+            -c conda-forge
+            sysroot_linux-64=2.17.*
+            gcc_linux-64=12.*
+            gxx_linux-64=12.*
+            cuda-nvcc=12.8.*
+            cuda-cudart-dev=12.8.*
+            cuda-cudart-static=12.8.*
+            cuda-cccl_linux-64=12.8.*
+            _openmp_mutex
+            cmake>=3.20,<4
+            make
+            python=3.11
+
+      - name: Build unified CUDA binary + CUDA CTests and verify static linkage & fallback
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          export CUDAHOSTCXX="$CXX"
+          CUDA_ROOT="$CONDA_PREFIX/targets/x86_64-linux"
+          test -f "$CUDA_ROOT/lib/libcudart_static.a"
+          cmake -S . -B build-cuda \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$CC" \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DCMAKE_CUDA_COMPILER="$CONDA_PREFIX/bin/nvcc" \
+            -DCMAKE_CUDA_HOST_COMPILER="$CXX" \
+            -DCUDAToolkit_ROOT="$CUDA_ROOT" \
+            -DPORTABLE=ON \
+            -DUSE_CUDA=ON \
+            -DCUDA_ARCH=80 \
+            -DBUILD_TESTING=ON
+          cmake --build build-cuda -j"$(nproc)"
+          ldd ./build-cuda/superfasttree
+          if ldd ./build-cuda/superfasttree | grep -qiE 'libcudart|libcuda'; then
+            echo "ERROR: dynamic CUDA library linked in build-cuda/superfasttree" >&2
+            exit 1
+          fi
+          ./build-cuda/superfasttree --version | grep -i CUDA
+          ctest --test-dir build-cuda --output-on-failure
+          python3 tests/check_release_cli.py ./build-cuda/superfasttree
+
   macos-arm64:
     name: macOS ARM64 (Apple Silicon CPU + CTest)
     runs-on: macos-15
