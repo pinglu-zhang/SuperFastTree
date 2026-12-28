@@ -64,7 +64,40 @@ singularity exec --nv docker://pingluzhang/superfasttree:1.0.0 \
   superfasttree -lg -gamma -double-precision -t 16 -gpu -o tree.nwk proteins.afa
 ```
 
-### 2. Build from Source (Linux, macOS, and Windows — CMake)
+### 2. Run a Minimal Example (No External Files Needed)
+
+Right after installing via Conda (or building from source), copy and run this self-contained 6-sequence example (< 1 second):
+
+```bash
+cat << 'EOF' > demo_aligned.afa
+>Taxon_A1
+MKTLLVAVLLALVSAQPKLVGGHQARTGTPDSKIVYFDVE
+>Taxon_A2
+MKTLLVAVLL-ALVSAPKLIGGHQARTGTPDSKIVYFDVE
+>Taxon_B1
+MKTFLIAVLL-LVSAQPKLVGGHKARTGNPESKIVYYDVE
+>Taxon_B2
+MKTFLIAVLL-LVSAQPKLVGGHRARTGNPESKIVYYDIE
+>Taxon_C1
+MKTVLVVVLA-LVSAQPKLAGGHEVRAGTPDSRIVYFDIE
+>Taxon_C2
+MKTVLVVVLA-LVSAQPKLAGGHQVRAGTPDSRIVYFDIE
+EOF
+
+superfasttree -lg -gamma -double-precision -t 4 -o demo_tree.nwk demo_aligned.afa
+# Optional CUDA GPU acceleration (falls back to CPU if no compatible GPU is available):
+# superfasttree -lg -gamma -double-precision -t 4 -gpu -o demo_tree.nwk demo_aligned.afa
+cat demo_tree.nwk
+```
+
+Using Docker instead of Conda:
+
+```bash
+docker run --rm -v "$PWD:/data" pingluzhang/superfasttree:1.0.0 \
+  -lg -gamma -double-precision -t 4 -o /data/demo_tree.nwk /data/demo_aligned.afa
+```
+
+### 3. Build from Source (Linux, macOS, and Windows — CMake)
 
 Requires a C++11 compiler with OpenMP and CMake. All third-party dependencies are bundled in `libs/`.
 
@@ -101,14 +134,14 @@ cmake --install build-cpu --prefix "$HOME/.local"
 
 Pass `-DBUILD_TESTING=OFF` to build only the `superfasttree` executable without test targets. On Windows, you can also run the Linux CPU/CUDA images directly via **Docker Desktop (`--gpus all`)** or **WSL2 + Conda**. A multi-stage [`Dockerfile`](Dockerfile) is also provided for CPU and CUDA container builds.
 
-### 3. Verify with Built-In Tests
+### 4. Verify with Built-In Tests
 
 ```bash
 ./build-cpu/superfasttree --version
 ctest --test-dir build-cpu --output-on-failure
 ```
 
-### 4. Common Usage
+### 5. Common Usage
 
 SuperFastTree accepts standard FastTree-2 and VeryFastTree options. Run `superfasttree --help` for common options or `superfasttree -expert` for the full list.
 
@@ -119,10 +152,11 @@ superfasttree -lg -gamma -double-precision -t 16 -o tree.nwk protein_aln.afa
 # Nucleotide tree (GTR + Gamma4 + double precision)
 superfasttree -nt -gtr -gamma -double-precision -t 16 -o tree.nwk dna_aln.afa
 
-# CUDA acceleration targeting GPU device 0
-superfasttree -lg -gamma -double-precision -t 16 -gpu-device 0 -o tree.nwk protein_aln.afa
+# CUDA GPU acceleration (default device 0, or target a specific device with -gpu-device N)
+superfasttree -lg -gamma -double-precision -t 16 -gpu -o tree.nwk protein_aln.afa
+superfasttree -lg -gamma -double-precision -t 16 -gpu -gpu-device 0 -o tree.nwk protein_aln.afa
 
-# Force CPU execution on a GPU-equipped node
+# Select an explicit CPU SIMD backend (default is already CPU AUTO)
 superfasttree -lg -gamma -double-precision -t 16 -ext AVX2 -o tree.nwk protein_aln.afa
 
 # Refit ML branch lengths on a fixed binary starting tree
