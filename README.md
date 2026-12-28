@@ -64,25 +64,14 @@ singularity exec --nv docker://pingluzhang/superfasttree:1.0.0 \
   superfasttree -lg -gamma -double-precision -t 16 -gpu -o tree.nwk proteins.afa
 ```
 
-### 2. Run a Minimal Example (No External Files Needed)
+### 2. Run a Minimal Example
 
-Right after installing via Conda (or building from source), copy and run this self-contained 6-sequence example (< 1 second):
+A tiny 6-sequence aligned protein FASTA is bundled at [`examples/demo_aligned.afa`](examples/demo_aligned.afa) (< 1 second):
 
 ```bash
-cat << 'EOF' > demo_aligned.afa
->Taxon_A1
-MKTLLVAVLLALVSAQPKLVGGHQARTGTPDSKIVYFDVE
->Taxon_A2
-MKTLLVAVLL-ALVSAPKLIGGHQARTGTPDSKIVYFDVE
->Taxon_B1
-MKTFLIAVLL-LVSAQPKLVGGHKARTGNPESKIVYYDVE
->Taxon_B2
-MKTFLIAVLL-LVSAQPKLVGGHRARTGNPESKIVYYDIE
->Taxon_C1
-MKTVLVVVLA-LVSAQPKLAGGHEVRAGTPDSRIVYFDIE
->Taxon_C2
-MKTVLVVVLA-LVSAQPKLAGGHQVRAGTPDSRIVYFDIE
-EOF
+# If you installed via Conda/Docker without cloning the repo, download the example file first:
+curl -fsSLO https://raw.githubusercontent.com/pinglu-zhang/SuperFastTree/master/examples/demo_aligned.afa
+# (If running inside a cloned repo, pass examples/demo_aligned.afa directly.)
 
 superfasttree -lg -gamma -double-precision -t 4 -o demo_tree.nwk demo_aligned.afa
 # Optional CUDA GPU acceleration (falls back to CPU if no compatible GPU is available):
